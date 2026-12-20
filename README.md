@@ -23,6 +23,7 @@ Narrative generation talks to an OpenAI-compatible `/v1/chat/completions` endpoi
 ## Requirements
 
 - Python 3.12
+- Node.js 22+ (for the React frontend)
 - SQLite by default for local development (`instance/rpg.db`). MySQL is optional and used when `DATABASE_URL` or the `DB_*` variables are set.
 - One of:
   - An [OpenRouter](https://openrouter.ai) key (including free-tier models)
@@ -47,6 +48,10 @@ source venv/bin/activate   # Windows: venv\Scripts\activate
 ```bash
 pip install -r requirements.txt
 python scripts/install_fantasynames.py
+
+cd frontend
+npm ci
+cd ..
 ```
 
 `fantasynames` is installed separately with `--no-deps` because its published `install_requires` pins old developer tools (`mypy<0.813` and friends). Those pins pull `typed-ast`, which fails to build on modern Python. The helper installs `fantasynames==0.1.2` without that broken chain. The package is used when seeding the name library.
@@ -116,9 +121,31 @@ python app.py
 
 `scripts.app_setup` creates tables, applies idempotent schema extras, and seeds `NameLibrary` when it is empty. The FastAPI app also creates missing tables on startup.
 
-Open [http://127.0.0.1:5000](http://127.0.0.1:5000). Interactive API docs are at [http://127.0.0.1:5000/docs](http://127.0.0.1:5000/docs). With `APP_ENV=development` (or `FLASK_ENV=development`), the server binds to loopback only.
+For frontend work, run the API and the Vite dev server in two terminals:
 
-After signing in, open **Settings** to pick a provider and models, then **API Keys** if the provider needs a key. For TTS, choose Disabled, Browser speech, or ElevenLabs.
+```bash
+# terminal 1 — FastAPI
+python app.py
+
+# terminal 2 — React
+cd frontend
+npm run dev
+```
+
+Open [http://127.0.0.1:5173](http://127.0.0.1:5173). Vite proxies `/auth`, `/api`, and the world-building routes to FastAPI on port 5000.
+
+To serve the production SPA from FastAPI:
+
+```bash
+cd frontend
+npm run build
+cd ..
+python app.py
+```
+
+Then open [http://127.0.0.1:5000](http://127.0.0.1:5000). Interactive API docs stay at [http://127.0.0.1:5000/docs](http://127.0.0.1:5000/docs). With `APP_ENV=development` (or `FLASK_ENV=development`), the server binds to loopback only.
+
+After signing in, open **Settings** to pick a provider and models, and to save an API key if the provider needs one. For TTS, choose Disabled, Browser speech, or ElevenLabs.
 
 For an existing database that predates a feature, the SQL files in `database/` are the historical migrations. Fresh installs can rely on `app_setup` / `create_all`. Existing deployments can apply `database/migration_add_user_settings.sql`.
 
