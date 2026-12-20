@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      # Dummy values so app.orm can build its MySQL URL at import time.
+      # The default suite uses in-memory SQLite and never opens this connection.
+      DB_HOST: 127.0.0.1
+      DB_USER: ci
+      DB_PASS: ci
+      DB_NAME: ci
+      DB_PORT: "3306"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          python scripts/install_fantasynames.py
+
+      - name: Run non-LLM tests
+        run: pytest -q -m "not llm"

@@ -1,24 +1,32 @@
-__pycache__/
-
-.env
-
-docs/
-
-venv/
-
 # Python cache & bytecode
 __pycache__/
 *.py[cod]
 *$py.class
 
-# Virtualenvs & secrets
+# Virtualenvs
 venv/
-.env/
+.venv/
+
+# Secrets (keep the documented template tracked)
+.env
+.env.*
+!.env.example
+
+# Flask instance folder (TTS cache lives here)
+instance/
+
+# Test / coverage
+.pytest_cache/
+.coverage
+htmlcov/
 
 # Build artifacts
 dist/
 build/
 *.egg-info/
+
+# Local docs
+docs/
 
 # Replit/Nix
 .replit.nix
@@ -32,5 +40,3 @@ replit.nix
 Thumbs.db
 .vscode/
 .idea/
-
-venv/
