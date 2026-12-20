@@ -27,7 +27,9 @@ from pathlib import Path
 
 from sqlalchemy.orm import sessionmaker
 
-from app.orm import Base, NameLibrary, engine
+from app.db import get_engine
+from app.orm import Base, NameLibrary
+engine = get_engine()
 from scripts.name_sources import (
     iter_babynames,
     iter_fantasynames,

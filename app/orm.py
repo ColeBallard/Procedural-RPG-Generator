@@ -1,34 +1,15 @@
-import os
 import random
 from datetime import datetime
-from dotenv import load_dotenv
-from sqlalchemy import create_engine, Column, Integer, Float, String, DateTime, ForeignKey, SmallInteger, BigInteger, Text, Boolean, Index
+from sqlalchemy import Column, Integer, Float, String, DateTime, ForeignKey, SmallInteger, BigInteger, Text, Boolean, Index
 from sqlalchemy.dialects import mysql
 from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import relationship, sessionmaker
+from sqlalchemy.orm import relationship
 
 # Existing tables (created via database/ddl.sql) use ``int unsigned`` for id /
 # seed_id columns. New tables created through ``Base.metadata.create_all`` must
 # match that signedness or MySQL rejects the foreign key with errno 3780.
 UnsignedInt = Integer().with_variant(mysql.INTEGER(unsigned=True), 'mysql')
 
-# Load environment variables
-load_dotenv()
-
-# Database configuration
-db_config = {
-    "host": os.getenv("DB_HOST"),
-    "user": os.getenv("DB_USER"),
-    "password": os.getenv("DB_PASS"),
-    "database": os.getenv("DB_NAME"),
-    "port": os.getenv("DB_PORT")
-}
-
-# Create the connection string
-connection_string = f"mysql+pymysql://{db_config['user']}:{db_config['password']}@{db_config['host']}:{db_config['port']}/{db_config['database']}"
-
-# Create the SQLAlchemy engine
-engine = create_engine(connection_string)
 Base = declarative_base()
 
 class User(Base):
@@ -459,5 +440,13 @@ class UserSettings(Base):
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now)
 
-# Create a configured "Session" class
-Session = sessionmaker(bind=engine)
+
+def __getattr__(name: str):
+    """Lazy ``engine`` / ``Session`` so importing models never opens a DB."""
+    if name == "engine":
+        from app.db import get_engine
+        return get_engine()
+    if name == "Session":
+        from app.db import get_session_factory
+        return get_session_factory()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -3,13 +3,12 @@ from datetime import datetime
 
 import pytest
 from unittest.mock import MagicMock, patch
-from flask import Flask
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.orm import Base, Seed
-from app.routes import main as main_blueprint
+from tests.helpers import make_app, make_client
 
 
 def _parse_sse_events(body):
@@ -26,17 +25,14 @@ def _parse_sse_events(body):
 
 @pytest.fixture
 def mock_app():
-    """Flask app wired with mock session factory for failure-path tests."""
-    flask_app = Flask(__name__)
-    flask_app.config['SESSION_FACTORY'] = MagicMock(return_value=MagicMock())
-    flask_app.config['min_grok'] = 'mock-model'
-    flask_app.register_blueprint(main_blueprint)
-    return flask_app
+    """FastAPI app wired with mock session factory for failure-path tests."""
+    return make_app(MagicMock(return_value=MagicMock()), min_grok='mock-model')
 
 
 @pytest.fixture
 def mock_client(mock_app):
-    return mock_app.test_client()
+    from tests.helpers import CompatClient
+    return CompatClient(mock_app)
 
 
 @pytest.fixture
@@ -62,16 +58,13 @@ def live_app(grok_model):
     s.commit()
     s.close()
 
-    flask_app = Flask(__name__)
-    flask_app.config['SESSION_FACTORY'] = factory
-    flask_app.config['min_grok'] = grok_model
-    flask_app.register_blueprint(main_blueprint)
-    return flask_app
+    return make_app(factory, min_grok=grok_model)
 
 
 @pytest.fixture
 def live_client(live_app):
-    return live_app.test_client()
+    from tests.helpers import CompatClient
+    return CompatClient(live_app)
 
 
 @pytest.mark.llm

@@ -11,14 +11,14 @@ from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
-from flask import Flask
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+from tests.helpers import make_app, make_client
 
 from app.orm import (
     Base, Seed, Character, CharacterRelationship, Location, TranscriptEntry,
 )
-from app.routes import main as main_blueprint
 from app.services import transcript_service
 from app.world_building.schemas import (
     ActionAdjudicationOut, BackgroundEventsOut,
@@ -28,24 +28,24 @@ from app.world_building.schemas import (
 
 @pytest.fixture
 def session_factory():
-    engine = create_engine('sqlite:///:memory:')
+    engine = create_engine(
+        'sqlite:///:memory:',
+        connect_args={'check_same_thread': False},
+        poolclass=StaticPool,
+    )
     Base.metadata.create_all(engine)
     return sessionmaker(bind=engine)
 
 
 @pytest.fixture
 def app(session_factory):
-    flask_app = Flask(__name__)
-    flask_app.config['SESSION_FACTORY'] = session_factory
-    flask_app.config['min_grok'] = 'mock-model'
-    flask_app.config['tts_provider'] = 'elevenlabs'
-    flask_app.register_blueprint(main_blueprint)
-    return flask_app
+    return make_app(session_factory, min_grok='mock-model', tts_provider='elevenlabs')
 
 
 @pytest.fixture
 def client(app):
-    return app.test_client()
+    from tests.helpers import CompatClient
+    return CompatClient(app)
 
 
 def _seed_ready_world(session_factory, seed_id=1, current_turn=1):
@@ -557,17 +557,18 @@ def test_get_suggestions_tolerates_llm_failure(mock_make, client, session_factor
 @pytest.mark.slow
 def test_turn_endpoint_drives_real_llm(grok_api_key, grok_model):
     """End-to-end: real Grok call returns narration + suggestions."""
-    engine = create_engine('sqlite:///:memory:')
+    engine = create_engine(
+        'sqlite:///:memory:',
+        connect_args={'check_same_thread': False},
+        poolclass=StaticPool,
+    )
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine)
     _seed_ready_world(factory, seed_id=1)
 
-    flask_app = Flask(__name__)
-    flask_app.config['SESSION_FACTORY'] = factory
-    flask_app.config['min_grok'] = grok_model
-    flask_app.register_blueprint(main_blueprint)
+    client = make_client(factory, min_grok=grok_model)
 
-    response = flask_app.test_client().post(
+    response = client.post(
         '/api/seed/1/turn',
         data=json.dumps({'action': 'Look around the hamlet.'}),
         headers={'X-Grok-API-Key': grok_api_key},

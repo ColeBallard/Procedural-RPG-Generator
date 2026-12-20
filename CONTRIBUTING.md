@@ -10,8 +10,8 @@ Follow the setup steps in [README.md](README.md):
 2. `pip install -r requirements.txt`
 3. `python scripts/install_fantasynames.py`  
    (`fantasynames` is installed with `--no-deps` because its published requirements pin developer tools that fail to build on modern Python)
-4. MySQL database
-5. `cp .env.example .env` and fill in secrets / DB settings
+4. SQLite is the default local database; MySQL is optional
+5. `cp .env.example .env` and fill in secrets / optional DB settings
 6. `python -m scripts.app_setup`
 7. `python app.py`
 
@@ -22,13 +22,12 @@ Keep real keys and passwords in `.env`. That file is gitignored. Use `.env.examp
 Run the default suite (no live MySQL or API keys required):
 
 ```bash
-export DB_HOST=127.0.0.1 DB_USER=test DB_PASS=test DB_NAME=test DB_PORT=3306
 pytest -q -m "not llm"
 ```
 
 Run tests from the repository root with the virtualenv activated.
 
-The suite uses in-memory SQLite. Dummy `DB_*` values only satisfy import-time config in `app.orm`.
+The suite uses in-memory SQLite and does not need dummy `DB_*` values.
 
 Tests marked `@pytest.mark.llm` call the live configured LLM API. They are optional: they skip automatically when no `LLM_API_KEY` (or `GROK_API_KEY` / `XAI_API_KEY` / `OPENROUTER_API_KEY`) is set. To run them:
 
