@@ -102,15 +102,12 @@ def _install_log_scrubbing():
 
 _CSP_DIRECTIVES = (
     "default-src 'self'",
-    "script-src 'self' https://cdn.jsdelivr.net https://code.jquery.com "
-        "https://unpkg.com",
-    "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net "
-        "https://fonts.googleapis.com https://unpkg.com",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
-    "img-src 'self' data: https://unpkg.com",
+    "img-src 'self' data:",
     "media-src 'self' blob:",
-    "connect-src 'self' https://cdn.jsdelivr.net https://code.jquery.com "
-        "https://unpkg.com",
+    "connect-src 'self'",
     "frame-ancestors 'none'",
     "base-uri 'self'",
     "form-action 'self'",
@@ -559,13 +556,23 @@ def createApp(*, testing=False, session_factory=None, config_overrides=None):
     if config_overrides:
         app.config.update(config_overrides)
 
-    # Static files + routers
-    static_dir = APP_DIR / 'static'
-    if static_dir.is_dir():
-        app.mount('/static', StaticFiles(directory=str(static_dir)), name='static')
+    # Built React assets, when present. API / docs routes stay registered
+    # separately so the SPA fallback cannot shadow them.
+    from app.spa import FRONTEND_DIST, spa_fallback
+    assets_dir = FRONTEND_DIST / 'assets'
+    if assets_dir.is_dir():
+        app.mount('/assets', StaticFiles(directory=str(assets_dir)), name='frontend-assets')
 
     from app.routers import register_routers
     register_routers(app)
+
+    app.add_api_route(
+        '/{full_path:path}',
+        spa_fallback,
+        methods=['GET'],
+        include_in_schema=False,
+        operation_id='spa_fallback',
+    )
 
     app.add_middleware(RequestContextMiddleware, fastapi_app=app)
 

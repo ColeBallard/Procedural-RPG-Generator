@@ -10,10 +10,11 @@ Follow the setup steps in [README.md](README.md):
 2. `pip install -r requirements.txt`
 3. `python scripts/install_fantasynames.py`  
    (`fantasynames` is installed with `--no-deps` because its published requirements pin developer tools that fail to build on modern Python)
-4. SQLite is the default local database; MySQL is optional
-5. `cp .env.example .env` and fill in secrets / optional DB settings
-6. `python -m scripts.app_setup`
-7. `python app.py`
+4. `cd frontend && npm ci`
+5. SQLite is the default local database; MySQL is optional
+6. `cp .env.example .env` and fill in secrets / optional DB settings
+7. `python -m scripts.app_setup`
+8. `python app.py` and, for UI work, `cd frontend && npm run dev`
 
 Keep real keys and passwords in `.env`. That file is gitignored. Use `.env.example` as the documented template.
 
@@ -35,7 +36,15 @@ Tests marked `@pytest.mark.llm` call the live configured LLM API. They are optio
 pytest -q -m llm
 ```
 
-Please run `pytest -q -m "not llm"` before opening a pull request. CI runs that same command on pushes to `main` and on pull requests.
+Please run `pytest -q -m "not llm"` before opening a pull request. Also run the frontend checks from `frontend/`:
+
+```bash
+npm ci
+npx tsc --noEmit
+npm run build
+```
+
+CI runs the frontend typecheck/build and `pytest -q -m "not llm"` on pushes to `main` and on pull requests.
 
 ## Branch naming
 

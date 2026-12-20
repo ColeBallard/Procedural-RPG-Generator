@@ -10,9 +10,9 @@ import uuid
 from functools import wraps
 from werkzeug.security import generate_password_hash, check_password_hash
 
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 from starlette.responses import Response
-from app.webctx import abort, current_app, jsonify, request, session
+from app.webctx import current_app, jsonify, request, session
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from app.orm import (
@@ -282,32 +282,6 @@ def _seed_id_owned_by_caller(db_session, seed_id):
     """Same ownership check as ``_seed_owned_by_caller`` but only returns
     a boolean. Used by routes that don't otherwise need the Seed row."""
     return _seed_owned_by_caller(db_session, seed_id) is not None
-
-def index():
-    from app.templating import render_template
-    return render_template('index.html')
-
-# Frontend Handlebars templates fetched at runtime by main.js. Anything
-# not on this allow-list (e.g. index.html itself, or any future server
-# scaffolding template) is rejected so the route can't be turned into a
-# generic file-disclosure primitive against the templates directory.
-_TEMPLATE_ALLOWLIST = frozenset({
-    'narrativeItem.hbs',
-    'location.html',
-    'event.html',
-    'interactingCharacter.html',
-    'quest.html',
-    'item.html',
-})
-
-
-@login_required
-def serve_template(filename: str):
-    if filename not in _TEMPLATE_ALLOWLIST:
-        abort(404)
-    from pathlib import Path
-    path = Path(current_app.root_path) / 'templates' / filename
-    return FileResponse(path)
 
 @login_required
 @limit("30 per hour")
