@@ -3,14 +3,13 @@ from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
-from flask import Flask
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.orm import Base, Seed, TranscriptEntry
-from app.routes import main as main_blueprint
 from app.services import transcript_service
+from tests.helpers import make_client
 
 
 @pytest.fixture
@@ -88,18 +87,14 @@ def test_list_for_seed_isolates_by_seed(factory):
 
 
 def _make_app(factory):
-    app = Flask(__name__)
-    app.config['SESSION_FACTORY'] = factory
-    app.config['min_grok'] = 'mock-model'
-    app.register_blueprint(main_blueprint)
-    return app
+    return make_client(factory, min_grok='mock-model')
 
 
 def test_get_world_includes_transcript(factory):
     transcript_service.add_entry(factory, 1, 'world_building', 'creating locations')
     transcript_service.add_entry(factory, 1, 'narration', 'You awaken at dawn.', speaker='Narrator')
 
-    client = _make_app(factory).test_client()
+    client = _make_app(factory)
     payload = client.get('/api/world/1').get_json()
 
     assert 'transcript' in payload
@@ -126,7 +121,7 @@ def test_stream_persists_progress_messages(mock_wb_cls, mock_openai_cls, factory
     instance.build_world.side_effect = lambda: fake_build(instance)
     mock_wb_cls.side_effect = lambda *a, **kw: (init(instance, *a, **kw) or instance)
 
-    client = _make_app(factory).test_client()
+    client = _make_app(factory)
     response = client.post(
         '/initialize_world_building_stream',
         data=json.dumps({'seed_id': 1, 'seed_data': '{}', 'grok_api_key': 'k'}),
@@ -155,7 +150,7 @@ def test_stream_persists_intro_narration_as_narration_entry(mock_wb_cls, mock_op
     instance.build_world.return_value = {'intro_narration': intro_text}
     mock_wb_cls.side_effect = lambda *a, **kw: instance
 
-    client = _make_app(factory).test_client()
+    client = _make_app(factory)
     response = client.post(
         '/initialize_world_building_stream',
         data=json.dumps({'seed_id': 1, 'seed_data': '{}', 'grok_api_key': 'k'}),

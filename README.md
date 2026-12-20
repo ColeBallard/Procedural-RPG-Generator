@@ -1,6 +1,6 @@
 # Procedural RPG Generator
 
-A personal Flask app for playing a procedurally generated, text-based RPG. Worlds, characters, quests, and turns are generated through any **OpenAI-compatible** AI provider, including OpenRouter, local models (Ollama, LM Studio), OpenAI, xAI, or a custom endpoint. Text-to-speech is optional: disable it, use the browser's Web Speech API, or connect ElevenLabs.
+A personal FastAPI app for playing a procedurally generated, text-based RPG. Worlds, characters, quests, and turns are generated through any **OpenAI-compatible** AI provider, including OpenRouter, local models (Ollama, LM Studio), OpenAI, xAI, or a custom endpoint. Text-to-speech is optional: disable it, use the browser's Web Speech API, or connect ElevenLabs.
 
 This is a hobby open-source project. Clone it, run it locally, and send a pull request if you want to help. See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow.
 
@@ -23,7 +23,7 @@ Narrative generation talks to an OpenAI-compatible `/v1/chat/completions` endpoi
 ## Requirements
 
 - Python 3.12
-- MySQL (the app stores users, seeds, and world state there)
+- SQLite by default for local development (`instance/rpg.db`). MySQL is optional and used when `DATABASE_URL` or the `DB_*` variables are set.
 - One of:
   - An [OpenRouter](https://openrouter.ai) key (including free-tier models)
   - A local [Ollama](https://ollama.com) or [LM Studio](https://lmstudio.ai) server
@@ -51,7 +51,11 @@ python scripts/install_fantasynames.py
 
 `fantasynames` is installed separately with `--no-deps` because its published `install_requires` pins old developer tools (`mypy<0.813` and friends). Those pins pull `typed-ast`, which fails to build on modern Python. The helper installs `fantasynames==0.1.2` without that broken chain. The package is used when seeding the name library.
 
-### 3. Create a MySQL database
+### 3. Database
+
+Local development uses SQLite automatically. The first `python app.py` or `python -m scripts.app_setup` creates `instance/rpg.db`.
+
+To use MySQL instead:
 
 ```sql
 CREATE DATABASE procedural_rpg CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -59,6 +63,8 @@ CREATE USER 'rpg'@'localhost' IDENTIFIED BY 'change-me';
 GRANT ALL PRIVILEGES ON procedural_rpg.* TO 'rpg'@'localhost';
 FLUSH PRIVILEGES;
 ```
+
+Then set `DB_HOST`, `DB_USER`, `DB_PASS`, `DB_NAME`, and `DB_PORT`, or set `DATABASE_URL=mysql+pymysql://...`.
 
 ### 4. Configure environment variables
 
@@ -69,8 +75,8 @@ cp .env.example .env
 Edit `.env` and set at least:
 
 - `SECRET_KEY` — a long random string
-- `DB_HOST`, `DB_USER`, `DB_PASS`, `DB_NAME`, `DB_PORT`
 - `LLM_PROVIDER` — `openrouter`, `ollama`, `lmstudio`, `openai`, `xai`, or `custom`
+- Optional: `DATABASE_URL` or the MySQL `DB_*` variables
 
 Provider examples:
 
@@ -108,9 +114,9 @@ python -m scripts.app_setup
 python app.py
 ```
 
-`scripts.app_setup` creates tables, applies idempotent schema extras, and seeds `NameLibrary` when it is empty. The Flask app also creates missing tables on startup.
+`scripts.app_setup` creates tables, applies idempotent schema extras, and seeds `NameLibrary` when it is empty. The FastAPI app also creates missing tables on startup.
 
-Open [http://127.0.0.1:5000](http://127.0.0.1:5000). With `FLASK_ENV=development`, the debug server binds to loopback only.
+Open [http://127.0.0.1:5000](http://127.0.0.1:5000). Interactive API docs are at [http://127.0.0.1:5000/docs](http://127.0.0.1:5000/docs). With `APP_ENV=development` (or `FLASK_ENV=development`), the server binds to loopback only.
 
 After signing in, open **Settings** to pick a provider and models, then **API Keys** if the provider needs a key. For TTS, choose Disabled, Browser speech, or ElevenLabs.
 
@@ -118,10 +124,9 @@ For an existing database that predates a feature, the SQL files in `database/` a
 
 ## Tests
 
-The default suite uses in-memory SQLite and does not need MySQL or API keys. Dummy `DB_*` values are enough for import-time config:
+The default suite uses in-memory SQLite and does not need MySQL, dummy `DB_*` values, or API keys:
 
 ```bash
-export DB_HOST=127.0.0.1 DB_USER=test DB_PASS=test DB_NAME=test DB_PORT=3306
 pytest -q -m "not llm"
 ```
 

@@ -10,7 +10,9 @@ import uuid
 from functools import wraps
 from werkzeug.security import generate_password_hash, check_password_hash
 
-from flask import Blueprint, jsonify, render_template, current_app, request, send_from_directory, session, Response, stream_with_context, abort
+from fastapi.responses import FileResponse, StreamingResponse
+from starlette.responses import Response
+from app.webctx import abort, current_app, jsonify, request, session
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from app.orm import (
@@ -46,23 +48,32 @@ from app import scenarios as _scenarios
 # package failed to import) or hasn't been bound to a test app, ``limit``
 # becomes a no-op so the route decorators stay valid in every context.
 from app import limiter as _limiter
+from app import _rate_limit_key
 from app import llm_key_store as _llm_key_store
 from app import elevenlabs_key_store as _elevenlabs_key_store
 
 
 def limit(spec):
-    if _limiter is None:
-        def _noop(f):
-            return f
-        return _noop
-    return _limiter.limit(spec)
+    def decorator(f):
+        @wraps(f)
+        def wrapped(*args, **kwargs):
+            enabled = False
+            try:
+                enabled = bool(current_app.config.get('RATE_LIMIT_ENABLED'))
+            except Exception:
+                enabled = False
+            if enabled and _limiter is not None:
+                if not _limiter.check(spec, _rate_limit_key()):
+                    return jsonify({'success': False, 'message': 'Rate limit exceeded'}, 429)
+            return f(*args, **kwargs)
+        return wrapped
+    return decorator
 
 # Cap on how many trailing transcript entries are folded into the per-turn
 # context. Keeps prompts bounded as the game grows; the world-building
 # progress lines are filtered out to spend the budget on actual story beats.
 TURN_TRANSCRIPT_HISTORY = 30
 
-main = Blueprint('main', __name__)
 world_builder = None
 
 # Store progress queues for each session
@@ -78,7 +89,7 @@ def login_required(f):
     @wraps(f)
     def wrapped(*args, **kwargs):
         if current_app.config.get('LOGIN_REQUIRED') and 'user_id' not in session:
-            return jsonify({'success': False, 'message': 'Authentication required'}), 401
+            return jsonify({'success': False, 'message': 'Authentication required'}, 401)
         return f(*args, **kwargs)
     return wrapped
 
@@ -227,7 +238,7 @@ def grok_api_key_required(f):
                 return jsonify({
                     'success': False,
                     'message': 'Configure an AI provider (and API key if required) before playing.'
-                }), 403
+                }, 403)
         return f(*args, **kwargs)
     return wrapped
 
@@ -242,7 +253,7 @@ def _seed_owned_by_caller(db_session, seed_id):
 
         seed = _seed_owned_by_caller(db_session, seed_id)
         if seed is None:
-            return jsonify({'error': 'Seed not found'}), 404
+            return jsonify({'error': 'Seed not found'}, 404)
 
     A 404 (rather than 403) is the right response for a missing-or-foreign
     seed: returning 403 would leak the existence of seed ids belonging to
@@ -272,8 +283,8 @@ def _seed_id_owned_by_caller(db_session, seed_id):
     a boolean. Used by routes that don't otherwise need the Seed row."""
     return _seed_owned_by_caller(db_session, seed_id) is not None
 
-@main.route('/', methods=['GET', 'POST'])
 def index():
+    from app.templating import render_template
     return render_template('index.html')
 
 # Frontend Handlebars templates fetched at runtime by main.js. Anything
@@ -290,14 +301,14 @@ _TEMPLATE_ALLOWLIST = frozenset({
 })
 
 
-@main.route('/templates/<path:filename>')
 @login_required
-def serve_template(filename):
+def serve_template(filename: str):
     if filename not in _TEMPLATE_ALLOWLIST:
         abort(404)
-    return send_from_directory('templates', filename)
+    from pathlib import Path
+    path = Path(current_app.root_path) / 'templates' / filename
+    return FileResponse(path)
 
-@main.route('/create_seed', methods=['POST'])
 @login_required
 @limit("30 per hour")
 def create_seed():
@@ -313,21 +324,21 @@ def create_seed():
     max_retries = 5
     attempts = 0
 
-    while attempts < max_retries:
-        try:
-            new_seed = Seed(user_id=owner_id)
-            db_session.add(new_seed)
-            db_session.commit()
-            return jsonify({"message": "Seed created successfully", "status": "success", "seed_id": new_seed.id}), 201
-        except IntegrityError:
-            db_session.rollback()  # Rollback the session to a clean state
-            attempts += 1
-            if attempts == max_retries:
-                return jsonify({"message": "Failed to create a seed after multiple attempts", "status": "failure"}), 500
-        finally:
-            db_session.close()
+    try:
+        while attempts < max_retries:
+            try:
+                new_seed = Seed(user_id=owner_id)
+                db_session.add(new_seed)
+                db_session.commit()
+                return jsonify({"message": "Seed created successfully", "status": "success", "seed_id": new_seed.id}, 201)
+            except IntegrityError:
+                db_session.rollback()  # Rollback the session to a clean state
+                attempts += 1
+                if attempts == max_retries:
+                    return jsonify({"message": "Failed to create a seed after multiple attempts", "status": "failure"}, 500)
+    finally:
+        db_session.close()
 
-@main.route('/initialize_world_building', methods=['POST'])
 @login_required
 @grok_api_key_required
 @limit("10 per hour")
@@ -345,7 +356,7 @@ def initialize_world_building():
     # attacker cannot overwrite another user's freshly-created blank seed.
     if _seed_owned_by_caller(db_session, seed_id) is None:
         db_session.close()
-        return jsonify({'error': 'Seed not found'}), 404
+        return jsonify({'error': 'Seed not found'}, 404)
 
     # Build a per-request OpenAI-compatible client so concurrent requests
     # with different providers / keys cannot stomp on each other.
@@ -363,15 +374,14 @@ def initialize_world_building():
         results = world_builder.build_world()
 
         # Optionally, you can check for errors or partial failures in 'results'
-        return jsonify(results), 200
+        return jsonify(results, 200)
     except Exception:
         db_session.rollback()
         current_app.logger.exception('initialize_world_building failed for seed_id=%s', seed_id)
-        return jsonify({"message": "An error occurred during world building"}), 500
+        return jsonify({"message": "An error occurred during world building"}, 500)
     finally:
         db_session.close()
 
-@main.route('/initialize_world_building_stream', methods=['POST'])
 @login_required
 @grok_api_key_required
 @limit("10 per hour")
@@ -394,7 +404,7 @@ def initialize_world_building_stream():
     _ownership_check_session = session_factory()
     try:
         if _seed_owned_by_caller(_ownership_check_session, seed_id) is None:
-            return jsonify({'error': 'Seed not found'}), 404
+            return jsonify({'error': 'Seed not found'}, 404)
     finally:
         _ownership_check_session.close()
 
@@ -479,7 +489,7 @@ def initialize_world_building_stream():
         finally:
             progress_queues.pop(session_id, None)
 
-    return Response(stream_with_context(generate()), mimetype='text/event-stream')
+    return StreamingResponse(generate(), media_type='text/event-stream')
 
 def _settings_payload_for_caller():
     """Build the public settings dict for the current user (or global defaults)."""
@@ -510,7 +520,6 @@ def _settings_payload_for_caller():
     return payload
 
 
-@main.route('/api/settings', methods=['GET'])
 @login_required
 def get_settings():
     """Retrieve the caller's provider / model settings.
@@ -542,16 +551,14 @@ def get_settings():
         return jsonify(_settings_payload_for_caller())
     except Exception:
         current_app.logger.exception('get_settings failed')
-        return jsonify({'error': 'Failed to load settings.'}), 500
+        return jsonify({'error': 'Failed to load settings.'}, 500)
 
 
-@main.route('/api/llm/presets', methods=['GET'])
 @login_required
 def llm_presets():
-    return jsonify({'presets': public_presets()}), 200
+    return jsonify({'presets': public_presets()}, 200)
 
 
-@main.route('/api/settings/save', methods=['POST'])
 @login_required
 def save_settings():
     """Save provider / model settings for the calling user only.
@@ -588,7 +595,7 @@ def save_settings():
                 try:
                     base_url = validate_base_url(raw_base)
                 except ValueError as e:
-                    return jsonify({'status': 'error', 'message': str(e)}), 400
+                    return jsonify({'status': 'error', 'message': str(e)}, 400)
             else:
                 base_url = None
 
@@ -661,9 +668,8 @@ def save_settings():
             db_session.close()
     except Exception:
         current_app.logger.exception('save_settings failed')
-        return jsonify({'status': 'error', 'message': 'Failed to save settings.'}), 500
+        return jsonify({'status': 'error', 'message': 'Failed to save settings.'}, 500)
 
-@main.route('/api/seeds', methods=['GET'])
 @login_required
 def list_seeds():
     """Return the caller's saved seeds with their main character name and creation time.
@@ -697,18 +703,17 @@ def list_seeds():
                 'current_turn': seed.current_turn,
                 'main_character_name': main_char.name if main_char else None,
             })
-        return jsonify({'seeds': result}), 200
+        return jsonify({'seeds': result}, 200)
     except Exception:
         current_app.logger.exception('list_seeds failed')
-        return jsonify({'error': 'Failed to load seeds.'}), 500
+        return jsonify({'error': 'Failed to load seeds.'}, 500)
     finally:
         db_session.close()
 
 
-@main.route('/api/world/<int:seed_id>', methods=['GET'])
 @login_required
 @grok_api_key_required
-def get_world(seed_id):
+def get_world(seed_id: int):
     """Return all world data for a given seed: locations, events, NPCs,
     main character (with stats, items, skills, statuses, relationships) and quests."""
     Session = current_app.config['SESSION_FACTORY']
@@ -716,7 +721,7 @@ def get_world(seed_id):
     try:
         seed = _seed_owned_by_caller(db_session, seed_id)
         if not seed:
-            return jsonify({'error': 'Seed not found'}), 404
+            return jsonify({'error': 'Seed not found'}, 404)
 
         main_character = (
             db_session.query(Character)
@@ -920,18 +925,17 @@ def get_world(seed_id):
             'scenario': scenario_view,
             'current_location': current_location_view,
             'destinations': destinations,
-        }), 200
+        }, 200)
     except Exception:
         current_app.logger.exception('get_world failed for seed_id=%s', seed_id)
-        return jsonify({'error': 'Failed to load world.'}), 500
+        return jsonify({'error': 'Failed to load world.'}, 500)
     finally:
         db_session.close()
 
 
-@main.route('/api/world/<int:seed_id>/map', methods=['GET'])
 @login_required
 @grok_api_key_required
-def get_world_map(seed_id):
+def get_world_map(seed_id: int):
     """Return the full geography for a seed: every location with its
     coordinates / parent / type, plus the inter-settlement connections.
 
@@ -946,7 +950,7 @@ def get_world_map(seed_id):
     try:
         seed = _seed_owned_by_caller(db_session, seed_id)
         if not seed:
-            return jsonify({'error': 'Seed not found'}), 404
+            return jsonify({'error': 'Seed not found'}, 404)
 
         all_locs = (
             db_session.query(Location)
@@ -1009,10 +1013,10 @@ def get_world_map(seed_id):
             'locations': locations,
             'connections': connections,
             'features': features,
-        }), 200
+        }, 200)
     except Exception:
         current_app.logger.exception('get_world_map failed for seed_id=%s', seed_id)
-        return jsonify({'error': 'Failed to load world map.'}), 500
+        return jsonify({'error': 'Failed to load world map.'}, 500)
     finally:
         db_session.close()
 
@@ -1180,26 +1184,25 @@ def _generate_suggestions(gpt_service, context):
         return []
 
 
-@main.route('/api/seed/<int:seed_id>/suggestions', methods=['GET'])
 @login_required
 @grok_api_key_required
 @limit("60 per minute")
-def get_suggestions(seed_id):
+def get_suggestions(seed_id: int):
     """Return short action suggestions for the player's current situation."""
     Session = current_app.config['SESSION_FACTORY']
     db_session = Session()
     try:
         if _seed_owned_by_caller(db_session, seed_id) is None:
-            return jsonify({'error': 'Seed not found'}), 404
+            return jsonify({'error': 'Seed not found'}, 404)
         context = _build_turn_context(db_session, seed_id)
         if context is None:
-            return jsonify({'suggestions': []}), 200
+            return jsonify({'suggestions': []}, 200)
         gpt_service = _make_gpt_service()
         suggestions = _generate_suggestions(gpt_service, context)
-        return jsonify({'suggestions': suggestions}), 200
+        return jsonify({'suggestions': suggestions}, 200)
     except Exception:
         current_app.logger.exception('get_suggestions failed for seed_id=%s', seed_id)
-        return jsonify({'suggestions': []}), 200
+        return jsonify({'suggestions': []}, 200)
     finally:
         db_session.close()
 
@@ -1510,11 +1513,10 @@ def _format_arbiter_outcome(ruling, check_result):
     return ' | '.join(bits) + '\n' + verdict
 
 
-@main.route('/api/seed/<int:seed_id>/turn', methods=['POST'])
 @login_required
 @grok_api_key_required
 @limit("60 per minute")
-def submit_turn(seed_id):
+def submit_turn(seed_id: int):
     """Accept a player action, persist it, and return the turn's transcript.
 
     Persists the player's input as a ``player_input`` entry, asks the LLM
@@ -1528,7 +1530,7 @@ def submit_turn(seed_id):
     seed_data = data.get('seed_data') or ''
 
     if not action:
-        return jsonify({'success': False, 'message': 'Action is required.'}), 400
+        return jsonify({'success': False, 'message': 'Action is required.'}, 400)
 
     Session = current_app.config['SESSION_FACTORY']
     session_factory = Session
@@ -1537,7 +1539,7 @@ def submit_turn(seed_id):
     try:
         seed = _seed_owned_by_caller(db_session, seed_id)
         if not seed:
-            return jsonify({'success': False, 'message': 'Seed not found.'}), 404
+            return jsonify({'success': False, 'message': 'Seed not found.'}, 404)
 
         # If a scenario is in flight, the free-form turn loop is gated --
         # the player must drive it to a resolution (or abort it) through
@@ -1548,7 +1550,7 @@ def submit_turn(seed_id):
                 'success': False,
                 'message': 'A scenario is in progress; resolve it first.',
                 'scenario': _scenarios.scenario_view(db_session, active),
-            }), 409
+            }, 409)
 
         turn = seed.current_turn or 1
 
@@ -1565,7 +1567,7 @@ def submit_turn(seed_id):
             return jsonify({
                 'success': False,
                 'message': 'World is not ready yet; finish world building first.'
-            }), 409
+            }, 409)
         context['seed_data'] = seed_data
         context['player_action'] = action
 
@@ -1602,10 +1604,10 @@ def submit_turn(seed_id):
                 max_attempts=2, temperature=1.0,
             )
         except Exception as e:
-            return jsonify({'success': False, 'message': f'Narration failed: {e}'}), 502
+            return jsonify({'success': False, 'message': f'Narration failed: {e}'}, 502)
         if turn_payload is None:
             return jsonify({'success': False,
-                            'message': 'Narration failed: invalid LLM payload.'}), 502
+                            'message': 'Narration failed: invalid LLM payload.'}, 502)
 
         narration = (turn_payload.narration or '').strip()
         # Arbiter ruling + dice entries come first so they precede the
@@ -1794,20 +1796,19 @@ def submit_turn(seed_id):
             'turn': seed.current_turn,
             'clock': time_service.serialize_clock(seed),
             'scenario': scenario_view,
-        }), 200
+        }, 200)
     except Exception:
         db_session.rollback()
         current_app.logger.exception('submit_turn failed for seed_id=%s', seed_id)
-        return jsonify({'success': False, 'message': 'Turn failed; please retry.'}), 500
+        return jsonify({'success': False, 'message': 'Turn failed; please retry.'}, 500)
     finally:
         db_session.close()
 
 
-@main.route('/api/seed/<int:seed_id>/travel', methods=['POST'])
 @login_required
 @grok_api_key_required
 @limit("60 per minute")
-def submit_travel(seed_id):
+def submit_travel(seed_id: int):
     """Move the main character to a reachable destination, advancing the clock.
 
     Body: ``{"destination_id": <int>}``. The destination must appear in
@@ -1823,7 +1824,7 @@ def submit_travel(seed_id):
         dest_id = int(data.get('destination_id'))
     except (TypeError, ValueError):
         return jsonify({'success': False,
-                        'message': 'destination_id is required.'}), 400
+                        'message': 'destination_id is required.'}, 400)
 
     Session = current_app.config['SESSION_FACTORY']
     session_factory = Session
@@ -1831,7 +1832,7 @@ def submit_travel(seed_id):
     try:
         seed = _seed_owned_by_caller(db_session, seed_id)
         if not seed:
-            return jsonify({'success': False, 'message': 'Seed not found.'}), 404
+            return jsonify({'success': False, 'message': 'Seed not found.'}, 404)
 
         # A scenario locks the free-text loop; travel goes through that
         # gate too so the player can't walk away mid-battle / mid-trade.
@@ -1841,7 +1842,7 @@ def submit_travel(seed_id):
                 'success': False,
                 'message': 'A scenario is in progress; resolve it first.',
                 'scenario': _scenarios.scenario_view(db_session, active),
-            }), 409
+            }, 409)
 
         mc = (
             db_session.query(Character)
@@ -1851,26 +1852,26 @@ def submit_travel(seed_id):
         )
         if mc is None:
             return jsonify({'success': False,
-                            'message': 'No main character on this seed.'}), 409
+                            'message': 'No main character on this seed.'}, 409)
 
         from_loc = travel_service.resolve_current_location(
             db_session, seed_id, mc)
         if from_loc is None:
             return jsonify({'success': False,
-                            'message': 'No starting location on this seed.'}), 409
+                            'message': 'No starting location on this seed.'}, 409)
 
         destinations = travel_service.reachable_destinations(
             db_session, seed_id, from_loc)
         match = next((d for d in destinations if d['id'] == dest_id), None)
         if match is None:
             return jsonify({'success': False,
-                            'message': 'Destination is not reachable from here.'}), 409
+                            'message': 'Destination is not reachable from here.'}, 409)
 
         to_loc = (db_session.query(Location)
                   .filter(Location.id == dest_id).first())
         if to_loc is None:
             return jsonify({'success': False,
-                            'message': 'Destination not found.'}), 404
+                            'message': 'Destination not found.'}, 404)
 
         minutes = int(match['minutes'] or 0)
         mc.current_location_id = to_loc.id
@@ -1940,20 +1941,19 @@ def submit_travel(seed_id):
             },
             'destinations': new_destinations,
             'entries': entries,
-        }), 200
+        }, 200)
     except Exception:
         db_session.rollback()
         current_app.logger.exception('submit_travel failed for seed_id=%s', seed_id)
-        return jsonify({'success': False, 'message': 'Travel failed; please retry.'}), 500
+        return jsonify({'success': False, 'message': 'Travel failed; please retry.'}, 500)
     finally:
         db_session.close()
 
 
-@main.route('/api/seed/<int:seed_id>/scenario', methods=['GET'])
 @login_required
 @grok_api_key_required
 @limit("60 per minute")
-def get_active_scenario(seed_id):
+def get_active_scenario(seed_id: int):
     """Return the seed's currently-active scenario view, or ``null``.
 
     The frontend hits this on resume to decide whether to mount the
@@ -1964,26 +1964,24 @@ def get_active_scenario(seed_id):
     db_session = Session()
     try:
         if _seed_owned_by_caller(db_session, seed_id) is None:
-            return jsonify({'scenario': None, 'error': 'Seed not found'}), 404
+            return jsonify({'scenario': None, 'error': 'Seed not found'}, 404)
         active = _scenarios.active_scenario_for(db_session, seed_id)
         if active is None:
-            return jsonify({'scenario': None}), 200
+            return jsonify({'scenario': None}, 200)
         return jsonify({
             'scenario': _scenarios.scenario_view(db_session, active),
-        }), 200
+        }, 200)
     except Exception:
         current_app.logger.exception('get_active_scenario failed for seed_id=%s', seed_id)
-        return jsonify({'scenario': None}), 200
+        return jsonify({'scenario': None}, 200)
     finally:
         db_session.close()
 
 
-@main.route('/api/seed/<int:seed_id>/scenario/<int:scenario_id>/action',
-            methods=['POST'])
 @login_required
 @grok_api_key_required
 @limit("120 per minute")
-def submit_scenario_action(seed_id, scenario_id):
+def submit_scenario_action(seed_id: int, scenario_id: int):
     """Apply a structured action to an active scenario.
 
     Routes the incoming JSON body to the kind-specific handler in
@@ -1998,7 +1996,7 @@ def submit_scenario_action(seed_id, scenario_id):
     try:
         if _seed_owned_by_caller(db_session, seed_id) is None:
             return jsonify({'success': False,
-                            'message': 'Scenario not found.'}), 404
+                            'message': 'Scenario not found.'}, 404)
         scenario = (
             db_session.query(Scenario)
             .filter(Scenario.id == scenario_id, Scenario.seed_id == seed_id)
@@ -2006,18 +2004,18 @@ def submit_scenario_action(seed_id, scenario_id):
         )
         if scenario is None:
             return jsonify({'success': False,
-                            'message': 'Scenario not found.'}), 404
+                            'message': 'Scenario not found.'}, 404)
         if scenario.status != 'active':
             return jsonify({'success': False,
                             'message': 'Scenario is no longer active.',
                             'view': _scenarios.scenario_view(db_session, scenario),
-                            }), 409
+                            }, 409)
 
         handler = _scenarios.get_handler(scenario.kind)
         if handler is None:
             return jsonify({'success': False,
                             'message': f"No handler for kind '{scenario.kind}'."
-                            }), 500
+                            }, 500)
 
         seed = db_session.query(Seed).filter(Seed.id == seed_id).first()
         current_turn = seed.current_turn if seed else None
@@ -2029,24 +2027,22 @@ def submit_scenario_action(seed_id, scenario_id):
             current_turn=current_turn,
         )
         if status >= 400:
-            return jsonify({'success': False, **result}), status
-        return jsonify({'success': True, **result}), 200
+            return jsonify({'success': False, **result}, status)
+        return jsonify({'success': True, **result}, 200)
     except Exception:
         db_session.rollback()
         current_app.logger.exception(
             'submit_scenario_action failed for seed_id=%s scenario_id=%s',
             seed_id, scenario_id)
-        return jsonify({'success': False, 'message': 'Scenario action failed; please retry.'}), 500
+        return jsonify({'success': False, 'message': 'Scenario action failed; please retry.'}, 500)
     finally:
         db_session.close()
 
 
-@main.route('/api/seed/<int:seed_id>/scenario/<int:scenario_id>/abort',
-            methods=['POST'])
 @login_required
 @grok_api_key_required
 @limit("30 per minute")
-def abort_scenario(seed_id, scenario_id):
+def abort_scenario(seed_id: int, scenario_id: int):
     """Force-close an active scenario with status='aborted'.
 
     Used by the frontend's "Leave" / panel-dismiss control when the
@@ -2060,7 +2056,7 @@ def abort_scenario(seed_id, scenario_id):
     try:
         if _seed_owned_by_caller(db_session, seed_id) is None:
             return jsonify({'success': False,
-                            'message': 'Scenario not found.'}), 404
+                            'message': 'Scenario not found.'}, 404)
         scenario = (
             db_session.query(Scenario)
             .filter(Scenario.id == scenario_id, Scenario.seed_id == seed_id)
@@ -2068,11 +2064,11 @@ def abort_scenario(seed_id, scenario_id):
         )
         if scenario is None:
             return jsonify({'success': False,
-                            'message': 'Scenario not found.'}), 404
+                            'message': 'Scenario not found.'}, 404)
         if scenario.status != 'active':
             return jsonify({'success': True,
                             'view': _scenarios.scenario_view(db_session, scenario),
-                            }), 200
+                            }, 200)
 
         seed = db_session.query(Seed).filter(Seed.id == seed_id).first()
         current_turn = seed.current_turn if seed else None
@@ -2090,13 +2086,13 @@ def abort_scenario(seed_id, scenario_id):
         )
         return jsonify({'success': True,
                         'view': _scenarios.scenario_view(db_session, scenario),
-                        }), 200
+                        }, 200)
     except Exception:
         db_session.rollback()
         current_app.logger.exception(
             'abort_scenario failed for seed_id=%s scenario_id=%s',
             seed_id, scenario_id)
-        return jsonify({'success': False, 'message': 'Failed to abort scenario.'}), 500
+        return jsonify({'success': False, 'message': 'Failed to abort scenario.'}, 500)
     finally:
         db_session.close()
 
@@ -2237,16 +2233,31 @@ def _build_stats(c):
     ]
 
 
-@main.route('/auth/signup', methods=['POST'])
 @limit("5 per hour")
 def signup():
     data = request.get_json(silent=True) or {}
-    username = data.get('username')
-    email = data.get('email')
-    password = data.get('password')
+    from pydantic import ValidationError
+    from app.schemas import SignupRequest
+    try:
+        payload = SignupRequest.model_validate(data)
+    except ValidationError as exc:
+        missing = not data.get('username') or not data.get('email') or not data.get('password')
+        non_string = any(
+            key in data and data.get(key) is not None and not isinstance(data.get(key), str)
+            for key in ('username', 'email', 'password')
+        )
+        if missing and not non_string:
+            return jsonify({'success': False, 'message': 'All fields are required'}, 400)
+        first = exc.errors()[0] if exc.errors() else {}
+        loc = '.'.join(str(p) for p in first.get('loc', []) if p != 'body')
+        message = first.get('msg') or 'Invalid signup payload'
+        if loc:
+            message = f'{loc}: {message}'
+        return jsonify({'success': False, 'message': message}, 400)
 
-    if not username or not email or not password:
-        return jsonify({'success': False, 'message': 'All fields are required'}), 400
+    username = payload.username
+    email = str(payload.email)
+    password = payload.password
 
     Session = current_app.config['SESSION_FACTORY']
     db_session = Session()
@@ -2258,7 +2269,7 @@ def signup():
         ).first()
 
         if existing_user:
-            return jsonify({'success': False, 'message': 'Username or email already exists'}), 400
+            return jsonify({'success': False, 'message': 'Username or email already exists'}, 400)
 
         # Create new user
         password_hash = generate_password_hash(password)
@@ -2270,15 +2281,14 @@ def signup():
         session['user_id'] = new_user.id
         session['username'] = new_user.username
 
-        return jsonify({'success': True, 'message': 'Account created successfully', 'username': username}), 201
+        return jsonify({'success': True, 'message': 'Account created successfully', 'username': username}, 201)
     except Exception:
         db_session.rollback()
         current_app.logger.exception('signup failed')
-        return jsonify({'success': False, 'message': 'Could not create account.'}), 500
+        return jsonify({'success': False, 'message': 'Could not create account.'}, 500)
     finally:
         db_session.close()
 
-@main.route('/auth/login', methods=['POST'])
 @limit("20 per minute")
 def login():
     data = request.get_json(silent=True) or {}
@@ -2286,8 +2296,8 @@ def login():
     password = data.get('password')
     remember = bool(data.get('remember'))
 
-    if not username or not password:
-        return jsonify({'success': False, 'message': 'Username and password are required'}), 400
+    if not isinstance(username, str) or not isinstance(password, str) or not username or not password:
+        return jsonify({'success': False, 'message': 'Username and password are required'}, 400)
 
     Session = current_app.config['SESSION_FACTORY']
     db_session = Session()
@@ -2296,7 +2306,7 @@ def login():
         user = db_session.query(User).filter(User.username == username).first()
 
         if not user or not check_password_hash(user.password_hash, password):
-            return jsonify({'success': False, 'message': 'Invalid username or password'}), 401
+            return jsonify({'success': False, 'message': 'Invalid username or password'}, 401)
 
         # Set session. When the caller opted in to "Stay signed in", mark the
         # session permanent so it survives browser restarts up to
@@ -2305,14 +2315,13 @@ def login():
         session['username'] = user.username
         session.permanent = remember
 
-        return jsonify({'success': True, 'message': 'Login successful', 'username': username}), 200
+        return jsonify({'success': True, 'message': 'Login successful', 'username': username}, 200)
     except Exception:
         current_app.logger.exception('login failed')
-        return jsonify({'success': False, 'message': 'Login failed.'}), 500
+        return jsonify({'success': False, 'message': 'Login failed.'}, 500)
     finally:
         db_session.close()
 
-@main.route('/auth/logout', methods=['POST'])
 def logout():
     # Drop the encrypted Grok key bound to this user before clearing the
     # session: once the session is cleared we lose the user_id needed to
@@ -2322,7 +2331,7 @@ def logout():
         _llm_key_store.clear(user_id)
         _elevenlabs_key_store.clear(user_id)
     session.clear()
-    return jsonify({'success': True, 'message': 'Logged out successfully'}), 200
+    return jsonify({'success': True, 'message': 'Logged out successfully'}, 200)
 
 
 def _llm_key_status_payload():
@@ -2345,8 +2354,6 @@ def _llm_key_status_payload():
     }
 
 
-@main.route('/api/grok-key', methods=['GET'])
-@main.route('/api/llm-key', methods=['GET'])
 @login_required
 def grok_key_status():
     """Report whether the caller's LLM provider is ready to play.
@@ -2355,11 +2362,9 @@ def grok_key_status():
     the cached ready flag that drives the menu button state and the
     provider-required modal. The actual key value is never returned.
     """
-    return jsonify(_llm_key_status_payload()), 200
+    return jsonify(_llm_key_status_payload(), 200)
 
 
-@main.route('/api/grok-key', methods=['POST'])
-@main.route('/api/llm-key', methods=['POST'])
 @login_required
 @limit("20 per hour")
 def grok_key_set():
@@ -2375,18 +2380,16 @@ def grok_key_set():
         return jsonify({
             'success': False,
             'message': 'A valid API key is required.'
-        }), 400
+        }, 400)
     user_id = session.get('user_id')
     if user_id is None:
-        return jsonify({'success': False, 'message': 'Authentication required.'}), 401
+        return jsonify({'success': False, 'message': 'Authentication required.'}, 401)
     _llm_key_store.set(user_id, api_key)
     payload = _llm_key_status_payload()
     payload['success'] = True
-    return jsonify(payload), 200
+    return jsonify(payload, 200)
 
 
-@main.route('/api/grok-key', methods=['DELETE'])
-@main.route('/api/llm-key', methods=['DELETE'])
 @login_required
 def grok_key_clear():
     """Drop the user's stored LLM key from the in-memory store."""
@@ -2395,7 +2398,7 @@ def grok_key_clear():
         _llm_key_store.clear(user_id)
     payload = _llm_key_status_payload()
     payload['success'] = True
-    return jsonify(payload), 200
+    return jsonify(payload, 200)
 
 
 # --- ElevenLabs key + TTS ---------------------------------------------------
@@ -2406,17 +2409,15 @@ def _is_valid_elevenlabs_key(key):
     return bool(key) and len(key) >= 16
 
 
-@main.route('/api/elevenlabs-key', methods=['GET'])
 @login_required
 def elevenlabs_key_status():
     user_id = session.get('user_id')
     present = bool(user_id is not None and _elevenlabs_key_store.has(user_id))
     if not present and current_app.config.get('DEV_ELEVENLABS_API_KEY'):
         present = True
-    return jsonify({'present': present}), 200
+    return jsonify({'present': present}, 200)
 
 
-@main.route('/api/elevenlabs-key', methods=['POST'])
 @login_required
 @limit("20 per hour")
 def elevenlabs_key_set():
@@ -2426,21 +2427,20 @@ def elevenlabs_key_set():
         return jsonify({
             'success': False,
             'message': 'A valid ElevenLabs API key is required.'
-        }), 400
+        }, 400)
     user_id = session.get('user_id')
     if user_id is None:
-        return jsonify({'success': False, 'message': 'Authentication required.'}), 401
+        return jsonify({'success': False, 'message': 'Authentication required.'}, 401)
     _elevenlabs_key_store.set(user_id, api_key)
-    return jsonify({'success': True, 'present': True}), 200
+    return jsonify({'success': True, 'present': True}, 200)
 
 
-@main.route('/api/elevenlabs-key', methods=['DELETE'])
 @login_required
 def elevenlabs_key_clear():
     user_id = session.get('user_id')
     if user_id is not None:
         _elevenlabs_key_store.clear(user_id)
-    return jsonify({'success': True, 'present': False}), 200
+    return jsonify({'success': True, 'present': False}, 200)
 
 
 def _tts_cache_dir():
@@ -2483,10 +2483,9 @@ def _resolve_voice_id_for_speaker(db_session, seed_id, speaker):
     return elevenlabs_service.NARRATOR_VOICE_ID
 
 
-@main.route('/api/tts/<int:seed_id>/<int:entry_id>', methods=['GET'])
 @login_required
 @limit("120 per hour")
-def tts_for_entry(seed_id, entry_id):
+def tts_for_entry(seed_id: int, entry_id: int):
     """Return mp3 audio for a single transcript entry.
 
     Resolves the speaker on the entry to a Character voice id (or the
@@ -2500,7 +2499,7 @@ def tts_for_entry(seed_id, entry_id):
     db_session = Session()
     try:
         if _seed_owned_by_caller(db_session, seed_id) is None:
-            return jsonify({'success': False, 'message': 'Entry not found.'}), 404
+            return jsonify({'success': False, 'message': 'Entry not found.'}, 404)
         entry = (
             db_session.query(TranscriptEntry)
             .filter(TranscriptEntry.id == entry_id,
@@ -2508,7 +2507,7 @@ def tts_for_entry(seed_id, entry_id):
             .first()
         )
         if not entry or not entry.text:
-            return jsonify({'success': False, 'message': 'Entry not found.'}), 404
+            return jsonify({'success': False, 'message': 'Entry not found.'}, 404)
 
         voice_id = _resolve_voice_id_for_speaker(db_session, seed_id, entry.speaker)
         llm_config = _resolve_request_llm_config()
@@ -2518,7 +2517,7 @@ def tts_for_entry(seed_id, entry_id):
                 'success': False,
                 'message': 'Server TTS is disabled for the selected provider.',
                 'tts_provider': tts_provider,
-            }), 503
+            }, 503)
         api_key = _extract_elevenlabs_api_key()
         audio = elevenlabs_service.synthesize(
             api_key, voice_id, entry.text, cache_dir=_tts_cache_dir(),
@@ -2527,8 +2526,8 @@ def tts_for_entry(seed_id, entry_id):
             return jsonify({
                 'success': False,
                 'message': 'TTS unavailable (missing key or upstream error).'
-            }), 503
-        resp = Response(audio, mimetype='audio/mpeg')
+            }, 503)
+        resp = Response(content=audio, media_type='audio/mpeg')
         # Browser-side cache: entry text + voice are immutable so the
         # client can safely keep the rendering for the session lifetime.
         resp.headers['Cache-Control'] = 'private, max-age=86400'
@@ -2537,13 +2536,11 @@ def tts_for_entry(seed_id, entry_id):
         db_session.close()
 
 
-@main.route('/auth/check', methods=['GET'])
 def check_auth():
     if 'user_id' in session:
-        return jsonify({'authenticated': True, 'username': session.get('username')}), 200
-    return jsonify({'authenticated': False}), 200
+        return jsonify({'authenticated': True, 'username': session.get('username')}, 200)
+    return jsonify({'authenticated': False}, 200)
 
-@main.route('/analyze_stereotype', methods=['POST'])
 @login_required
 @grok_api_key_required
 @limit("20 per hour")
@@ -2556,7 +2553,7 @@ def analyze_stereotype():
         llm_api_key = _extract_llm_api_key()
 
         if not image_data:
-            return jsonify({'success': False, 'message': 'No image data provided'}), 400
+            return jsonify({'success': False, 'message': 'No image data provided'}, 400)
 
         # Extract base64 image data (remove data:image/...;base64, prefix if present)
         if ',' in image_data:
@@ -2593,7 +2590,7 @@ def analyze_stereotype():
             end_idx = content.rfind('}') + 1
 
             if start_idx == -1 or end_idx == 0:
-                return jsonify({'success': False, 'message': 'Could not parse JSON from response'}), 500
+                return jsonify({'success': False, 'message': 'Could not parse JSON from response'}, 500)
 
             json_str = content[start_idx:end_idx]
             build_data = json.loads(json_str)
@@ -2608,15 +2605,15 @@ def analyze_stereotype():
                 'success': True,
                 'build': build_data,
                 'raw_response': content
-            }), 200
+            }, 200)
 
         except json.JSONDecodeError:
             current_app.logger.exception('analyze_stereotype JSON parse failed')
             return jsonify({
                 'success': False,
                 'message': 'Failed to parse model response.'
-            }), 500
+            }, 500)
 
     except Exception:
         current_app.logger.exception('analyze_stereotype failed')
-        return jsonify({'success': False, 'message': 'Server error.'}), 500
+        return jsonify({'success': False, 'message': 'Server error.'}, 500)

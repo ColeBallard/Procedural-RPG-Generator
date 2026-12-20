@@ -1,15 +1,16 @@
 import os
 
 workers = 1  # Reduce to 1 worker to stay within connection limits
-worker_class = 'sync'
+worker_class = 'uvicorn.workers.UvicornWorker'
 timeout = 120
+bind = f"0.0.0.0:{os.environ.get('PORT', '8000')}"
 
-# Default access log format minus any header that could carry a Grok API key
+# Default access log format minus any header that could carry an API key
 # or Authorization Bearer token. Gunicorn does not log request bodies, so
 # excluding those headers keeps the access log free of credentials. Redaction
-# of any secret that still leaks into a log record (via app code, werkzeug,
-# or a third-party traceback) is handled by SecretScrubFilter, which is
-# attached to the root + WSGI loggers in app/__init__.py at startup.
+# of any secret that still leaks into a log record is handled by
+# SecretScrubFilter, which is attached to the root + ASGI loggers in
+# app/__init__.py at startup.
 accesslog = '-'
 errorlog = '-'
 access_log_format = (

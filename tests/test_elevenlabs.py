@@ -9,13 +9,13 @@ from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
-from flask import Flask
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from app.orm import Base, Seed, Character, TranscriptEntry
-from app.routes import main as main_blueprint
 from app.services import elevenlabs_service
+from tests.helpers import make_client
 
 
 # --- Service: helpers --------------------------------------------------------
@@ -201,18 +201,18 @@ def test_synthesize_calls_api_and_writes_cache(tmp_path):
 
 @pytest.fixture
 def session_factory():
-    engine = create_engine('sqlite:///:memory:')
+    engine = create_engine(
+        'sqlite:///:memory:',
+        connect_args={'check_same_thread': False},
+        poolclass=StaticPool,
+    )
     Base.metadata.create_all(engine)
     return sessionmaker(bind=engine)
 
 
 @pytest.fixture
 def client(session_factory):
-    flask_app = Flask(__name__)
-    flask_app.config['SESSION_FACTORY'] = session_factory
-    flask_app.config['tts_provider'] = 'elevenlabs'
-    flask_app.register_blueprint(main_blueprint)
-    return flask_app.test_client()
+    return make_client(session_factory, tts_provider='elevenlabs')
 
 
 def _seed_with_entry(session_factory, *, speaker, character_voice_id=None):

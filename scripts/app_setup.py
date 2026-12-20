@@ -38,7 +38,9 @@ def main():
     # don't prevent the script from at least logging a clear error.
     from sqlalchemy.orm import sessionmaker
 
-    from app.orm import Base, NameLibrary, engine
+    from app.db import get_engine
+    from app.orm import Base, NameLibrary
+    engine = get_engine()
     from app.startup import _default_seed_argv, ensure_schema_extras
 
     log.info("Step 1/4: Base.metadata.create_all")

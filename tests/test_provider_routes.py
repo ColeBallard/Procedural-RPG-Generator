@@ -2,14 +2,15 @@
 from datetime import datetime
 
 import pytest
-from flask import Flask
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
+from starlette.requests import Request
 
 from app.orm import Base, Seed, TranscriptEntry, User, UserSettings
-from app.routes import main as main_blueprint
 from app import llm_key_store
+from app.webctx import SessionDict, bind_request
+from tests.helpers import CompatClient, make_app
 
 
 @pytest.fixture
@@ -30,22 +31,19 @@ def session_factory():
 
 
 def _make_app(session_factory, *, gate=False):
-    flask_app = Flask(__name__)
-    flask_app.config['SECRET_KEY'] = 'test-secret'
-    flask_app.config['SESSION_FACTORY'] = session_factory
-    flask_app.config['LOGIN_REQUIRED'] = True
-    flask_app.config['LLM_API_KEY_REQUIRED'] = gate
-    flask_app.config['GROK_API_KEY_REQUIRED'] = gate
-    flask_app.config['llm_provider'] = 'xai'
-    flask_app.config['min_grok'] = 'mock-model'
-    flask_app.register_blueprint(main_blueprint)
-    return flask_app
+    return make_app(
+        session_factory,
+        SECRET_KEY='test-secret',
+        LOGIN_REQUIRED=True,
+        LLM_API_KEY_REQUIRED=gate,
+        GROK_API_KEY_REQUIRED=gate,
+        llm_provider='xai',
+        min_grok='mock-model',
+    )
 
 
 def _login(client, user_id):
-    with client.session_transaction() as sess:
-        sess['user_id'] = user_id
-        sess['username'] = f'user{user_id}'
+    client.login(user_id)
 
 
 @pytest.fixture(autouse=True)
@@ -59,7 +57,7 @@ def _clear_key_store():
 
 def test_ollama_without_key_passes_llm_gate(session_factory):
     app = _make_app(session_factory, gate=True)
-    client = app.test_client()
+    client = CompatClient(app)
     _login(client, 1)
     resp = client.post('/api/settings/save', json={
         'provider': 'ollama',
@@ -77,7 +75,7 @@ def test_ollama_without_key_passes_llm_gate(session_factory):
 
 def test_openrouter_without_key_is_rejected_when_gate_on(session_factory):
     app = _make_app(session_factory, gate=True)
-    client = app.test_client()
+    client = CompatClient(app)
     _login(client, 1)
     client.post('/api/settings/save', json={
         'provider': 'openrouter',
@@ -92,7 +90,7 @@ def test_openrouter_without_key_is_rejected_when_gate_on(session_factory):
 def test_openrouter_with_saved_key_is_ready(session_factory):
     app = _make_app(session_factory, gate=True)
     app.config['SECRET_KEY'] = 'test-secret'
-    client = app.test_client()
+    client = CompatClient(app)
     _login(client, 1)
     client.post('/api/settings/save', json={'provider': 'openrouter'})
     saved = client.post('/api/llm-key', json={'api_key': 'sk-or-test-key-123'})
@@ -105,7 +103,7 @@ def test_openrouter_with_saved_key_is_ready(session_factory):
 
 def test_custom_base_url_is_stored_per_user(session_factory):
     app = _make_app(session_factory, gate=True)
-    client = app.test_client()
+    client = CompatClient(app)
     _login(client, 1)
     resp = client.post('/api/settings/save', json={
         'provider': 'custom',
@@ -123,7 +121,7 @@ def test_custom_base_url_is_stored_per_user(session_factory):
 
 def test_settings_save_is_isolated_per_user(session_factory):
     app = _make_app(session_factory, gate=False)
-    client = app.test_client()
+    client = CompatClient(app)
 
     _login(client, 1)
     alice = client.post('/api/settings/save', json={
@@ -162,7 +160,7 @@ def test_settings_save_is_isolated_per_user(session_factory):
 
 def test_get_settings_readable_for_signed_in_user(session_factory):
     app = _make_app(session_factory)
-    client = app.test_client()
+    client = CompatClient(app)
     _login(client, 1)
     resp = client.get('/api/settings')
     assert resp.status_code == 200
@@ -174,7 +172,7 @@ def test_get_settings_readable_for_signed_in_user(session_factory):
 
 def test_invalid_base_url_is_rejected(session_factory):
     app = _make_app(session_factory)
-    client = app.test_client()
+    client = CompatClient(app)
     _login(client, 1)
     resp = client.post('/api/settings/save', json={
         'provider': 'custom',
@@ -187,7 +185,7 @@ def test_invalid_base_url_is_rejected(session_factory):
 def test_llm_key_accepts_non_xai_keys(session_factory):
     app = _make_app(session_factory)
     app.config['SECRET_KEY'] = 'test-secret'
-    client = app.test_client()
+    client = CompatClient(app)
     _login(client, 1)
     resp = client.post('/api/grok-key', json={'api_key': 'sk-or-not-an-xai-key'})
     assert resp.status_code == 200
@@ -205,7 +203,7 @@ def test_tts_route_disabled_when_provider_is_none(session_factory):
 
     app = _make_app(session_factory)
     app.config['tts_provider'] = 'none'
-    client = app.test_client()
+    client = CompatClient(app)
     _login(client, 1)
     resp = client.get('/api/tts/1/42')
     assert resp.status_code == 503
@@ -222,7 +220,7 @@ def test_tts_route_disabled_when_provider_is_browser(session_factory):
     s.close()
 
     app = _make_app(session_factory)
-    client = app.test_client()
+    client = CompatClient(app)
     _login(client, 1)
     client.post('/api/settings/save', json={
         'provider': 'ollama',
@@ -236,7 +234,7 @@ def test_tts_route_disabled_when_provider_is_browser(session_factory):
 
 def test_make_gpt_service_routes_to_custom_base_url(session_factory):
     app = _make_app(session_factory)
-    client = app.test_client()
+    client = CompatClient(app)
     _login(client, 1)
     client.post('/api/settings/save', json={
         'provider': 'custom',
@@ -244,9 +242,22 @@ def test_make_gpt_service_routes_to_custom_base_url(session_factory):
         'fast_model': 'custom-fast',
         'reasoning_model': 'custom-reason',
     })
-    with app.test_request_context('/'):
-        from flask import session as flask_session
-        flask_session['user_id'] = 1
+    scope = {
+        'type': 'http',
+        'asgi': {'version': '3.0'},
+        'http_version': '1.1',
+        'method': 'GET',
+        'scheme': 'http',
+        'path': '/',
+        'raw_path': b'/',
+        'query_string': b'',
+        'headers': [],
+        'client': ('testclient', 50000),
+        'server': ('testserver', 80),
+    }
+    request = Request(scope)
+    request.state.cached_body = b''
+    with bind_request(request, app, SessionDict({'user_id': 1})):
         from app.routes import _make_gpt_service, _resolve_request_llm_config
         config = _resolve_request_llm_config()
         assert config.base_url == 'http://127.0.0.1:9999/v1'
