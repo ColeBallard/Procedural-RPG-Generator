@@ -476,42 +476,68 @@
             </div>
             <div id="settings-view">
                 <h3 class="tab-heading">⚙️ Settings</h3>
+                <div id="settings-message" class="settings-message" style="display: none;"></div>
 
-                <!-- Grok Model Settings -->
+                <!-- AI Provider Settings -->
                 <div class="settings-section">
-                    <h4 class="settings-section-title">🤖 Grok Model Configuration</h4>
-                    <p class="settings-description">Select which Grok models to use for narrative generation. Prices shown are per million tokens.</p>
+                    <h4 class="settings-section-title">🤖 AI Provider Configuration</h4>
+                    <p class="settings-description">Connect any OpenAI-compatible provider, including OpenRouter, Ollama, LM Studio, OpenAI, xAI, or a custom endpoint. These settings apply only to your account.</p>
 
                     <div class="input">
-                        <label class="input-label" for="min-grok-select">Minimum Grok Model</label>
-                        <select class="form-control" id="min-grok-select">
-                            <option value="grok-3-mini">grok-3-mini</option>
-                            <option value="grok-3">grok-3</option>
-                            <option value="grok-4-1-fast-non-reasoning">grok-4-1-fast-non-reasoning ($0.20 input / $0.50 output)</option>
-                            <option value="grok-4.3">grok-4.3 ($1.25 input / $2.50 output)</option>
+                        <label class="input-label" for="llm-provider-select">Provider</label>
+                        <select class="form-control" id="llm-provider-select">
+                            <option value="xai" selected>xAI (Grok)</option>
+                            <option value="openrouter">OpenRouter</option>
+                            <option value="ollama">Ollama (local, no API key)</option>
+                            <option value="lmstudio">LM Studio (local, no API key)</option>
+                            <option value="openai">OpenAI</option>
+                            <option value="custom">Custom OpenAI-compatible</option>
                         </select>
                     </div>
 
                     <div class="input">
-                        <label class="input-label" for="max-grok-select">Maximum Grok Model</label>
-                        <select class="form-control" id="max-grok-select">
-                            <option value="grok-3-mini">grok-3-mini</option>
-                            <option value="grok-3">grok-3</option>
-                            <option value="grok-4-1-fast-non-reasoning">grok-4-1-fast-non-reasoning ($0.20 input / $0.50 output)</option>
-                            <option value="grok-4.3">grok-4.3 ($1.25 input / $2.50 output)</option>
+                        <label class="input-label" for="llm-base-url-input">Base URL</label>
+                        <input class="form-control" type="text" id="llm-base-url-input"
+                            placeholder="https://openrouter.ai/api/v1">
+                    </div>
+
+                    <div class="input">
+                        <label class="input-label" for="llm-fast-model-input">Fast model</label>
+                        <input class="form-control" type="text" id="llm-fast-model-input"
+                            placeholder="Model used for routine turns">
+                    </div>
+
+                    <div class="input">
+                        <label class="input-label" for="llm-reasoning-model-input">Reasoning / world-building model</label>
+                        <input class="form-control" type="text" id="llm-reasoning-model-input"
+                            placeholder="Heavier model for world building">
+                    </div>
+
+                    <div class="input">
+                        <label class="input-label" for="llm-vision-model-input">Vision model</label>
+                        <input class="form-control" type="text" id="llm-vision-model-input"
+                            placeholder="Model used for image analysis">
+                    </div>
+
+                    <div class="input">
+                        <label class="input-label" for="tts-provider-select">Text-to-speech</label>
+                        <select class="form-control" id="tts-provider-select">
+                            <option value="none">Disabled</option>
+                            <option value="browser">Browser speech (free)</option>
+                            <option value="elevenlabs">ElevenLabs (API key)</option>
                         </select>
                     </div>
                 </div>
 
                 <!-- Back Button -->
                 <button type="button" class="other-button" id="settings-back-btn">⬅️ Back to Menu</button>
-                <div id="settings-message" class="settings-message" style="display: none;"></div>
             </div>
             <div id="api-keys-view">
+                <h3 class="tab-heading">🔑 API Keys</h3>
                 <div class="input">
-                    <label class="input-label" for="grok-api-key-input">🤖 Grok API Key (xAI)</label>
+                    <label class="input-label" for="grok-api-key-input">🤖 AI Provider API Key</label>
                     <input class="form-control" type="password" id="grok-api-key-input"
-                        name="grok-api-key-input" placeholder="xai-... (Required for narrative generation)">
+                        name="grok-api-key-input" placeholder="Optional for local Ollama / LM Studio">
                 </div>
                 <div id="grok-api-key-status" class="grok-key-status-missing">⚠️ No key configured</div>
                 <button type="button" class="other-button" id="save-api-keys-btn">💾 Save Key</button>
@@ -529,17 +555,19 @@
                 <div id="elevenlabs-keys-message" style="display: none;"></div>
 
                 <div id="api-keys-note">
-                    <strong>🔒 Privacy Notice:</strong> Your Grok API key is sent to this application's
+                    <strong>🔒 Privacy Notice:</strong> Your AI provider API key is sent to this application's
                     server once (over HTTPS) when you click <em>Save Key</em>. The server holds it
                     encrypted in memory, scoped to your authenticated session, and never writes it to
                     disk, a database, or any log. Subsequent gated requests retrieve the key from that
                     in-memory store, so it is <strong>never sent back to the browser</strong> and is
                     not stored in this browser's local storage. The key is dropped automatically when
                     you log out, when the session expires, or when you click <em>Clear Key</em>.
-                    The Grok API key is required for the application to function properly.
+                    Local providers such as Ollama and LM Studio can run without a key.
                     <br><br>
-                    <strong>ℹ️ Getting your Grok API key:</strong> Visit <a href="https://console.x.ai" target="_blank">console.x.ai</a>
-                    to create an account and generate your API key.
+                    <strong>ℹ️ Getting a key:</strong> OpenRouter keys come from
+                    <a href="https://openrouter.ai/keys" target="_blank">openrouter.ai/keys</a>.
+                    xAI keys come from <a href="https://console.x.ai" target="_blank">console.x.ai</a>.
+                    Choose the matching provider in Settings.
                 </div>
             </div>
         </div>
@@ -565,11 +593,11 @@
         <div id="api-key-required-modal" class="confirmation-modal" style="display: none;">
             <div class="confirmation-modal-content">
                 <div class="confirmation-modal-header">
-                    <h3>🔑 API Key Required</h3>
+                    <h3>🔑 AI Provider Required</h3>
                 </div>
                 <div class="confirmation-modal-body">
-                    <p>A valid xAI API key is required to access the game.</p>
-                    <p>Please enter and save your key (starting with <code>xai-</code>) in the API Keys menu.</p>
+                    <p>Configure an AI provider before playing.</p>
+                    <p>Local Ollama / LM Studio can run with no key. Cloud providers need an API key saved in the API Keys menu.</p>
                 </div>
                 <div class="confirmation-modal-footer">
                     <button class="modal-button modal-button-cancel" id="api-key-required-cancel-btn">Cancel</button>

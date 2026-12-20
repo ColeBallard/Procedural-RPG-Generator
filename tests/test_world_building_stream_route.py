@@ -107,7 +107,7 @@ def test_stream_emits_progress_and_complete_events(live_client, grok_api_key):
     assert results.get('locations', {}).get('status') == 'success'
 
 
-@patch('app.routes.OpenAI')
+@patch('app.routes.make_openai_client')
 @patch('app.routes.WorldBuilder')
 def test_stream_emits_error_event_on_exception(mock_world_builder_cls, mock_openai_cls, mock_client):
     instance = MagicMock()
@@ -134,7 +134,7 @@ def test_stream_emits_error_event_on_exception(mock_world_builder_cls, mock_open
     assert error_events[0]['message'] == "World building failed; please retry."
 
 
-@patch('app.routes.OpenAI')
+@patch('app.routes.make_openai_client')
 @patch('app.routes.WorldBuilder')
 def test_stream_cleans_up_progress_queue(mock_world_builder_cls, mock_openai_cls, mock_client):
     from app.routes import progress_queues

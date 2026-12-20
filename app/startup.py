@@ -25,7 +25,7 @@ import threading
 
 from sqlalchemy import inspect, text
 
-from app.orm import NameLibrary, Seed
+from app.orm import NameLibrary, Seed, UserSettings
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +37,7 @@ def run_startup_tasks(engine, session_factory):
         ensure_table_column_extras(engine)
         rename_columns(engine)
         drop_retired_columns(engine)
+        ensure_user_settings_table(engine)
     if os.getenv("AUTO_SEED_NAMES", "1") != "0":
         maybe_seed_name_library_async(session_factory)
 
@@ -94,6 +95,14 @@ _RENAMED_COLUMNS = {
         ),
     },
 }
+
+
+def ensure_user_settings_table(engine):
+    """Create ``UserSettings`` on databases that predate per-user provider config."""
+    try:
+        UserSettings.__table__.create(engine, checkfirst=True)
+    except Exception as e:
+        log.warning("ensure_user_settings_table: %s", e)
 
 
 def ensure_schema_extras(engine):

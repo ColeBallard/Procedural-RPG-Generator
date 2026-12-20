@@ -30,19 +30,22 @@ CSRF_HEADER_NAME = 'X-CSRF-Token'
 _CSRF_SAFE_METHODS = {'GET', 'HEAD', 'OPTIONS'}
 
 # --- Log scrubbing -----------------------------------------------------------
-# Patterns that match secrets we never want to land in log records: xAI keys,
-# Authorization Bearer tokens, the X-Grok-API-Key header value, and the legacy
-# grok_api_key body field (the latter still appears in older deployments and
-# in third-party tracebacks). Each replacement keeps a short prefix so log
-# diffs remain useful for debugging.
+# Patterns that match secrets we never want to land in log records: provider
+# API keys (xAI, OpenAI, OpenRouter), Authorization Bearer tokens, the
+# X-Grok-API-Key / X-LLM-API-Key header values, and legacy body fields.
+# Each replacement keeps a short prefix so log diffs remain useful.
 _REDACTED = '[REDACTED]'
 _SCRUB_PATTERNS = [
     (re.compile(r'xai-[A-Za-z0-9_\-]{4,}'), 'xai-' + _REDACTED),
+    (re.compile(r'sk-or-[A-Za-z0-9_\-]{4,}'), 'sk-or-' + _REDACTED),
+    (re.compile(r'sk-[A-Za-z0-9_\-]{8,}'), 'sk-' + _REDACTED),
     (re.compile(r'(?i)(authorization\s*[:=]\s*bearer\s+)[A-Za-z0-9._\-]+'),
      r'\1' + _REDACTED),
     (re.compile(r'(?i)(x-grok-api-key\s*[:=]\s*)[^\s,;"\']+'),
      r'\1' + _REDACTED),
-    (re.compile(r'(?i)("?(?:grok_api_key|api_key|password)"?\s*[:=]\s*"?)[^"\s,}]+'),
+    (re.compile(r'(?i)(x-llm-api-key\s*[:=]\s*)[^\s,;"\']+'),
+     r'\1' + _REDACTED),
+    (re.compile(r'(?i)("?(?:grok_api_key|llm_api_key|api_key|password)"?\s*[:=]\s*"?)[^"\s,}]+'),
      r'\1' + _REDACTED),
 ]
 
@@ -216,12 +219,13 @@ except ImportError:  # pragma: no cover - flask-limiter is a hard dep in prod
     limiter = None
 
 
-# --- Server-side, session-scoped Grok key storage ---------------------------
+# --- Server-side, session-scoped LLM key storage ----------------------------
 # Replaces the previous "key in browser localStorage, sent on every request"
-# scheme. The browser pushes the key once via POST /api/grok-key after the
-# user signs in; the server stores it encrypted-at-rest in process memory
-# under the authenticated user_id, and every subsequent gated route reads it
-# back via _extract_grok_api_key(). The key never travels on the wire again.
+# scheme. The browser pushes the key once via POST /api/grok-key (or the
+# /api/llm-key alias) after the user signs in; the server stores it
+# encrypted-at-rest in process memory under the authenticated user_id, and
+# every subsequent gated route reads it back via _extract_llm_api_key().
+# The key never travels on the wire again.
 #
 # Encryption-at-rest is symmetric Fernet keyed off SECRET_KEY: it doesn't
 # defend against an attacker with code execution (they can read SECRET_KEY
@@ -232,7 +236,7 @@ def _derive_fernet_key(secret):
 
 
 class GrokKeyStore:
-    """Process-local, encrypted, TTL-bounded store of per-user Grok keys.
+    """Process-local, encrypted, TTL-bounded store of per-user LLM API keys.
 
     Keyed by the authenticated user's id. Entries auto-expire after the same
     interval as the Flask session ("Stay signed in" lifetime), so a key that
@@ -287,6 +291,41 @@ class GrokKeyStore:
 
 
 grok_key_store = GrokKeyStore()
+# Alias used by the generalized provider layer; same process-local store.
+llm_key_store = grok_key_store
+
+
+def _env_llm_api_key():
+    """Return the first configured server-side LLM API key, if any."""
+    for name in (
+        'LLM_API_KEY',
+        'OPENROUTER_API_KEY',
+        'OPENAI_API_KEY',
+        'GROK_API_KEY',
+        'XAI_API_KEY',
+    ):
+        value = (os.getenv(name) or '').strip()
+        if value:
+            return value
+    return None
+
+
+def apply_dev_key_fallback(app):
+    """Copy server-side API keys into app config only when explicitly opted in.
+
+    ``ALLOW_DEV_KEY_FALLBACK=1`` is required. ``FLASK_ENV`` is ignored so an
+    unset environment cannot silently expose the owner's keys.
+    """
+    allow_dev_fallback = os.getenv('ALLOW_DEV_KEY_FALLBACK', '0') == '1'
+    app.config['ALLOW_DEV_KEY_FALLBACK'] = allow_dev_fallback
+    app.config['DEV_GROK_API_KEY'] = (
+        _env_llm_api_key() if allow_dev_fallback else None
+    )
+    app.config['DEV_LLM_API_KEY'] = app.config['DEV_GROK_API_KEY']
+    app.config['DEV_ELEVENLABS_API_KEY'] = (
+        os.getenv('ELEVENLABS_API_KEY') if allow_dev_fallback else None
+    )
+    return allow_dev_fallback
 
 
 # --- ElevenLabs key store ---------------------------------------------------
@@ -343,23 +382,19 @@ def createApp():
         remember_days = 30
     app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(days=remember_days)
 
-    # Toggle CSRF, login-required and Grok-key-required gates. All default
+    # Toggle CSRF, login-required and LLM-ready gates. All default
     # to on for the real app; tests construct their own Flask app without
     # these flags so they bypass the gates.
     app.config['CSRF_ENABLED'] = True
     app.config['LOGIN_REQUIRED'] = True
     app.config['GROK_API_KEY_REQUIRED'] = True
+    app.config['LLM_API_KEY_REQUIRED'] = True
 
-    # Dev convenience: when not in production, fall back to GROK_API_KEY from
-    # the .env so a developer doesn't have to push the key via the UI on every
-    # restart. Held in app config (not the per-user store) and consumed by
-    # _extract_grok_api_key() only after the per-user lookup misses, so a key
-    # bound through POST /api/grok-key still takes precedence. Forced to None
-    # in production so this branch can never be reached there.
-    is_production = (os.getenv('FLASK_ENV') or '').lower() == 'production'
-    app.config['DEV_GROK_API_KEY'] = None if is_production else os.getenv('GROK_API_KEY')
-    # Same dev-only fallback for the optional ElevenLabs key powering TTS.
-    app.config['DEV_ELEVENLABS_API_KEY'] = None if is_production else os.getenv('ELEVENLABS_API_KEY')
+    # Dev convenience is strictly opt-in. ALLOW_DEV_KEY_FALLBACK=1 lets a
+    # signed-in user without their own key fall back to server-side env
+    # keys. Off by default regardless of FLASK_ENV so an unset production
+    # flag cannot leak the owner's keys. Per-user keys still win when set.
+    apply_dev_key_fallback(app)
     app.before_request(_csrf_protect)
     app.after_request(_csrf_set_cookie)
     app.after_request(_security_headers)
@@ -395,11 +430,11 @@ def createApp():
     )
     Base.metadata.create_all(engine)
 
-    # Per-request OpenAI clients are constructed inside the routes that need
-    # them (see _make_gpt_service / initialize_world_building*) using the
-    # caller's Grok API key. No shared client lives on the app object: a
-    # single mutable client would race between concurrent requests carrying
-    # different keys.
+    # Per-request OpenAI-compatible clients are constructed inside the routes
+    # that need them (see _make_gpt_service / initialize_world_building*)
+    # using the caller's provider config and API key. No shared client lives
+    # on the app object: a single mutable client would race between
+    # concurrent requests carrying different keys.
 
     # Create a configured "Session" class
     Session = sessionmaker(bind=engine)
@@ -444,7 +479,8 @@ def createApp():
                 session.add(settings_record)
                 session.commit()
 
-        # Load settings into app config
+        # Load settings into app config. These are deployment-wide defaults;
+        # per-user rows in UserSettings override them at request time.
         app.config['min_grok'] = settings_record.min_grok
         app.config['max_grok'] = settings_record.max_grok
         app.config['emotional_attributes'] = json.loads(settings_record.emotional_attributes) if settings_record.emotional_attributes else {}
@@ -458,6 +494,29 @@ def createApp():
         app.config['emotional_attributes'] = {}
     finally:
         session.close()
+
+    from .services.llm_provider import env_provider_defaults
+    env_defaults = env_provider_defaults()
+    app.config['llm_provider'] = env_defaults['provider']
+    app.config['llm_base_url'] = env_defaults['base_url']
+    # Prefer explicit LLM_* model env vars. The legacy Settings-row min/max
+    # Grok models apply only when the deployment provider is still xAI, so
+    # switching LLM_PROVIDER to Ollama/OpenRouter does not keep Grok ids.
+    use_legacy_grok_models = env_defaults['provider'] == 'xai'
+    if os.getenv('LLM_FAST_MODEL') or os.getenv('LLM_MODEL'):
+        app.config['llm_fast_model'] = env_defaults['fast_model']
+    elif use_legacy_grok_models:
+        app.config['llm_fast_model'] = app.config.get('min_grok') or env_defaults['fast_model']
+    else:
+        app.config['llm_fast_model'] = env_defaults['fast_model']
+    if os.getenv('LLM_REASONING_MODEL'):
+        app.config['llm_reasoning_model'] = env_defaults['reasoning_model']
+    elif use_legacy_grok_models:
+        app.config['llm_reasoning_model'] = app.config.get('max_grok') or env_defaults['reasoning_model']
+    else:
+        app.config['llm_reasoning_model'] = env_defaults['reasoning_model']
+    app.config['llm_vision_model'] = env_defaults['vision_model']
+    app.config['tts_provider'] = env_defaults['tts_provider']
 
     # Register blueprints
     from app.routes import main as main_blueprint

@@ -110,7 +110,7 @@ def test_get_world_includes_transcript(factory):
     assert payload['transcript'][1]['kind'] == 'narration'
 
 
-@patch('app.routes.OpenAI')
+@patch('app.routes.make_openai_client')
 @patch('app.routes.WorldBuilder')
 def test_stream_persists_progress_messages(mock_wb_cls, mock_openai_cls, factory):
     # Make the mocked WorldBuilder fire two progress callbacks before returning.
@@ -143,7 +143,7 @@ def test_stream_persists_progress_messages(mock_wb_cls, mock_openai_cls, factory
     assert all(r.kind == 'world_building' for r in rows)
 
 
-@patch('app.routes.OpenAI')
+@patch('app.routes.make_openai_client')
 @patch('app.routes.WorldBuilder')
 def test_stream_persists_intro_narration_as_narration_entry(mock_wb_cls, mock_openai_cls, factory):
     # WorldBuilder returns intro_narration in its results dict; the route is

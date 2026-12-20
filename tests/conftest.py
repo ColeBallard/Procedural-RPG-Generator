@@ -5,10 +5,13 @@ make LLM calls depend on the ``grok_api_key`` fixture, which automatically
 skips the test if no API key is available in the environment.
 
 Required environment variables:
-    GROK_API_KEY (or XAI_API_KEY)  -- API key for the xAI Grok endpoint.
+    LLM_API_KEY (or GROK_API_KEY / XAI_API_KEY / OPENROUTER_API_KEY)
+        -- API key for the configured OpenAI-compatible endpoint.
 
 Optional environment variables:
-    GROK_TEST_MODEL  -- override the default model used by tests
+    LLM_BASE_URL     -- override the provider base URL
+    LLM_MODEL / GROK_TEST_MODEL / LLM_FAST_MODEL
+                     -- override the default model used by tests
                         (default: grok-4-1-fast-non-reasoning).
 """
 import os
@@ -26,12 +29,22 @@ from app.services.gpt_service import GPTService
 
 load_dotenv()
 
-GROK_BASE_URL = "https://api.x.ai/v1"
-DEFAULT_MODEL = os.getenv("GROK_TEST_MODEL", "grok-4-1-fast-non-reasoning")
+GROK_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.x.ai/v1")
+DEFAULT_MODEL = (
+    os.getenv("LLM_FAST_MODEL")
+    or os.getenv("LLM_MODEL")
+    or os.getenv("GROK_TEST_MODEL", "grok-4-1-fast-non-reasoning")
+)
 
 
 def _get_api_key():
-    return os.getenv("GROK_API_KEY") or os.getenv("XAI_API_KEY")
+    return (
+        os.getenv("LLM_API_KEY")
+        or os.getenv("OPENROUTER_API_KEY")
+        or os.getenv("GROK_API_KEY")
+        or os.getenv("XAI_API_KEY")
+        or os.getenv("OPENAI_API_KEY")
+    )
 
 
 @pytest.fixture(scope="session")

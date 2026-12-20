@@ -428,13 +428,34 @@ class ScenarioParticipant(Base):
     character = relationship('Character')
 
 
-# Settings
+# Settings (global defaults; per-user rows live in UserSettings)
 class Settings(Base):
     __tablename__ = 'Settings'
     id = Column(Integer, primary_key=True, autoincrement=True)
     min_grok = Column(String(64), default='grok-4-1-fast-non-reasoning')
     max_grok = Column(String(64), default='grok-4.3')
     emotional_attributes = Column(Text)  # JSON string
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now)
+
+
+class UserSettings(Base):
+    """Per-user LLM / TTS configuration.
+
+    API keys are intentionally absent: they stay in the encrypted in-memory
+    store keyed by ``user_id``. One row per user so a save cannot overwrite
+    another player's provider or model selection.
+    """
+    __tablename__ = 'UserSettings'
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey('Users.id'), unique=True, nullable=False)
+    provider = Column(String(32), default='xai')
+    base_url = Column(String(255))
+    fast_model = Column(String(128))
+    reasoning_model = Column(String(128))
+    vision_model = Column(String(128))
+    tts_provider = Column(String(32), default='none')
+    emotional_attributes = Column(Text)
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now)
 
