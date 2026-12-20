@@ -1,4 +1,5 @@
 # gpt_service.py
+"""Provider-agnostic chat wrapper around an OpenAI-compatible client."""
 import json
 
 

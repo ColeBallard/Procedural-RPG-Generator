@@ -2,7 +2,6 @@ import datetime
 import os
 import random
 import re
-import requests
 import json
 import base64
 import queue
@@ -14,10 +13,8 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from flask import Blueprint, jsonify, render_template, current_app, request, send_from_directory, session, Response, stream_with_context, abort
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
-from openai import OpenAI
-
 from app.orm import (
-    Seed, User, Settings, Character, Location, LocationConnection,
+    Seed, User, Settings, UserSettings, Character, Location, LocationConnection,
     GeographicFeature, Event, EventCharacter, Quest, CharacterItem, Item,
     CharacterSkill, Skill, CharacterStatus, Status, CharacterRelationship,
     TranscriptEntry, Scenario,
@@ -29,6 +26,16 @@ from app.services import dice_service
 from app.services import travel_service
 from app.services import world_simulation
 from app.services.gpt_service import GPTService
+from app.services.llm_provider import (
+    llm_is_ready,
+    make_openai_client,
+    normalize_provider,
+    normalize_tts_provider,
+    public_presets,
+    resolve_llm_config,
+    validate_base_url,
+)
+from app.services.tts_provider import tts_is_available
 from app.services.name_service import NameService
 from app.world_building.world_building import WorldBuilder
 from app.world_building.schemas import TurnResponseOut, ActionAdjudicationOut
@@ -39,7 +46,7 @@ from app import scenarios as _scenarios
 # package failed to import) or hasn't been bound to a test app, ``limit``
 # becomes a no-op so the route decorators stay valid in every context.
 from app import limiter as _limiter
-from app import grok_key_store as _grok_key_store
+from app import llm_key_store as _llm_key_store
 from app import elevenlabs_key_store as _elevenlabs_key_store
 
 
@@ -76,46 +83,125 @@ def login_required(f):
     return wrapped
 
 
+def _is_valid_llm_key(key):
+    """Accept any non-empty provider key. Local runtimes may omit a key."""
+    cleaned = (key or '').strip()
+    return bool(cleaned) and len(cleaned) >= 4
+
+
 def _is_valid_grok_key(key):
-    return bool(key) and key.startswith('xai-') and len(key) > 4
+    """Backward-compatible alias; xAI keys are no longer the only valid shape."""
+    return _is_valid_llm_key(key)
 
 
-def _extract_grok_api_key():
+def _llm_gate_enabled():
+    return bool(
+        current_app.config.get('LLM_API_KEY_REQUIRED')
+        or current_app.config.get('GROK_API_KEY_REQUIRED')
+    )
+
+
+def _global_llm_fallback():
+    """Deployment-wide defaults from app config / the global Settings row."""
+    return {
+        'provider': current_app.config.get('llm_provider'),
+        'base_url': current_app.config.get('llm_base_url'),
+        'fast_model': current_app.config.get('llm_fast_model') or (
+            current_app.config.get('min_grok')
+            if (current_app.config.get('llm_provider') or 'xai') == 'xai'
+            else None
+        ),
+        'reasoning_model': current_app.config.get('llm_reasoning_model') or (
+            current_app.config.get('max_grok')
+            if (current_app.config.get('llm_provider') or 'xai') == 'xai'
+            else None
+        ),
+        'vision_model': current_app.config.get('llm_vision_model'),
+        'tts_provider': current_app.config.get('tts_provider'),
+        'min_grok': current_app.config.get('min_grok'),
+        'max_grok': current_app.config.get('max_grok'),
+    }
+
+
+def _user_settings_overrides(user_id):
+    if user_id is None:
+        return {}
+    session_factory = current_app.config.get('SESSION_FACTORY')
+    if session_factory is None:
+        return {}
+    db_session = session_factory()
+    try:
+        row = db_session.query(UserSettings).filter(UserSettings.user_id == user_id).first()
+        if row is None:
+            return {}
+        def _text(value):
+            return value if isinstance(value, str) else None
+        return {
+            'provider': _text(row.provider),
+            'base_url': _text(row.base_url),
+            'fast_model': _text(row.fast_model),
+            'reasoning_model': _text(row.reasoning_model),
+            'vision_model': _text(row.vision_model),
+            'tts_provider': _text(row.tts_provider),
+        }
+    except Exception:
+        current_app.logger.exception('failed to load UserSettings for user_id=%s', user_id)
+        return {}
+    finally:
+        db_session.close()
+
+
+def _resolve_request_llm_config():
+    user_id = session.get('user_id')
+    return resolve_llm_config(
+        _user_settings_overrides(user_id),
+        fallback=_global_llm_fallback(),
+    )
+
+
+def _extract_llm_api_key():
     # Production transport: server-side, session-scoped store. The user
-    # pushes the key once via POST /api/grok-key after signing in; the
-    # encrypted blob lives in process memory keyed by user_id and is
-    # retrieved here on every gated request. The key never travels back to
-    # the browser and is never read from a request header or body.
+    # pushes the key once via POST /api/grok-key or /api/llm-key after
+    # signing in; the encrypted blob lives in process memory keyed by
+    # user_id and is retrieved here on every gated request.
     user_id = session.get('user_id')
     if user_id is not None:
-        stored = _grok_key_store.get(user_id)
+        stored = _llm_key_store.get(user_id)
         if stored:
             return stored
-    # Dev convenience: when not in production, createApp() loads GROK_API_KEY
-    # from .env into DEV_GROK_API_KEY so the developer doesn't have to push
-    # the key via the UI on every restart. Forced to None in production.
-    dev_key = current_app.config.get('DEV_GROK_API_KEY')
+    # Opt-in dev convenience: createApp() loads a server-side key into
+    # DEV_LLM_API_KEY only when ALLOW_DEV_KEY_FALLBACK=1.
+    dev_key = (
+        current_app.config.get('DEV_LLM_API_KEY')
+        or current_app.config.get('DEV_GROK_API_KEY')
+    )
     if dev_key:
         return dev_key
-    # Test/legacy fallback: only honoured when GROK_API_KEY_REQUIRED is off
-    # (i.e. the unit-test apps that build their own Flask instance without
-    # the gate). The production app always sets the gate, so this branch is
-    # unreachable there and an attacker cannot bypass the session store by
-    # sending the header directly.
-    if not current_app.config.get('GROK_API_KEY_REQUIRED'):
-        key = request.headers.get('X-Grok-API-Key')
+    # Test/legacy fallback: only honoured when the LLM gate is off
+    # (unit-test apps that build their own Flask instance without the gate).
+    if not _llm_gate_enabled():
+        key = (
+            request.headers.get('X-LLM-API-Key')
+            or request.headers.get('X-Grok-API-Key')
+        )
         if key:
             return key.strip()
     return ''
 
 
+def _extract_grok_api_key():
+    """Backward-compatible alias for ``_extract_llm_api_key``."""
+    return _extract_llm_api_key()
+
+
 def _extract_elevenlabs_api_key():
     """Look up the caller's ElevenLabs key from the in-memory store.
 
-    Mirrors ``_extract_grok_api_key`` but is lookup-only: there is no
+    Mirrors ``_extract_llm_api_key`` but is lookup-only: there is no
     ``ELEVENLABS_API_KEY_REQUIRED`` gate because TTS is an opt-in UX layer
     that simply degrades gracefully (silent / cached-only) when no key is
-    bound. Falls back to ``DEV_ELEVENLABS_API_KEY`` for the dev workflow.
+    bound. Falls back to ``DEV_ELEVENLABS_API_KEY`` only when the operator
+    opted in via ALLOW_DEV_KEY_FALLBACK.
     """
     user_id = session.get('user_id')
     if user_id is not None:
@@ -126,22 +212,27 @@ def _extract_elevenlabs_api_key():
 
 
 def grok_api_key_required(f):
-    """Reject callers without a format-valid xAI key when the gate is on.
+    """Reject callers whose LLM provider is not ready when the gate is on.
 
-    Mirrors ``login_required``: tests omit the flag so they bypass it,
-    while ``createApp`` flips ``GROK_API_KEY_REQUIRED`` on in the real app.
+    Local providers (Ollama, LM Studio) and custom endpoints may omit a
+    key. Remote presets still require a bound API key. Tests omit the
+    flag so they bypass the gate.
     """
     @wraps(f)
     def wrapped(*args, **kwargs):
-        if current_app.config.get('GROK_API_KEY_REQUIRED'):
-            key = _extract_grok_api_key()
-            if not _is_valid_grok_key(key):
+        if _llm_gate_enabled():
+            config = _resolve_request_llm_config()
+            key = _extract_llm_api_key()
+            if not llm_is_ready(config, key):
                 return jsonify({
                     'success': False,
-                    'message': 'A valid xAI API key is required.'
+                    'message': 'Configure an AI provider (and API key if required) before playing.'
                 }), 403
         return f(*args, **kwargs)
     return wrapped
+
+
+llm_provider_required = grok_api_key_required
 
 
 def _seed_owned_by_caller(db_session, seed_id):
@@ -244,7 +335,8 @@ def initialize_world_building():
     data = request.get_json(silent=True) or {}
     seed_id = data.get('seed_id')
     seed_data = data.get('seed_data')
-    grok_api_key = _extract_grok_api_key()
+    llm_config = _resolve_request_llm_config()
+    llm_api_key = _extract_llm_api_key()
 
     Session = current_app.config['SESSION_FACTORY']
     db_session = Session()
@@ -255,16 +347,16 @@ def initialize_world_building():
         db_session.close()
         return jsonify({'error': 'Seed not found'}), 404
 
-    # Build a per-request OpenAI client so concurrent requests with different
-    # API keys cannot stomp on each other via shared mutable state. Mirrors
-    # the streaming route's pattern.
-    openai_client = OpenAI(api_key=grok_api_key, base_url="https://api.x.ai/v1")
+    # Build a per-request OpenAI-compatible client so concurrent requests
+    # with different providers / keys cannot stomp on each other.
+    openai_client = make_openai_client(llm_config, llm_api_key)
+    tts_key = _elevenlabs_key_if_enabled(llm_config)
 
     try:
         world_builder = WorldBuilder(
             seed_data, seed_id, db_session, openai_client,
-            current_app.config['min_grok'],
-            elevenlabs_api_key=_extract_elevenlabs_api_key(),
+            llm_config.model_for_tier('reasoning'),
+            elevenlabs_api_key=tts_key,
         )
 
         # Orchestrate the world-building process by calling the build_world method
@@ -287,14 +379,15 @@ def initialize_world_building_stream():
     data = request.get_json(silent=True) or {}
     seed_id = data.get('seed_id')
     seed_data = data.get('seed_data')
-    grok_api_key = _extract_grok_api_key()
-    elevenlabs_api_key = _extract_elevenlabs_api_key()
+    llm_config = _resolve_request_llm_config()
+    llm_api_key = _extract_llm_api_key()
+    elevenlabs_api_key = _elevenlabs_key_if_enabled(llm_config)
 
     # Capture the real app object and config values up front so the background
     # thread does not depend on the request-bound current_app proxy.
     app = current_app._get_current_object()
     session_factory = app.config['SESSION_FACTORY']
-    model = app.config['min_grok']
+    model = llm_config.model_for_tier('reasoning')
 
     # Ownership pre-check: reject world-building against a seed the caller
     # does not own before spinning up the SSE worker thread.
@@ -305,9 +398,9 @@ def initialize_world_building_stream():
     finally:
         _ownership_check_session.close()
 
-    # Build a per-request OpenAI client so concurrent requests with different
-    # API keys cannot stomp on each other via shared mutable state.
-    openai_client = OpenAI(api_key=grok_api_key, base_url="https://api.x.ai/v1")
+    # Build a per-request OpenAI-compatible client so concurrent requests
+    # with different providers / keys cannot stomp on each other.
+    openai_client = make_openai_client(llm_config, llm_api_key)
 
     # Use a uuid to guarantee a unique queue id per request.
     session_id = str(uuid.uuid4())
@@ -388,75 +481,184 @@ def initialize_world_building_stream():
 
     return Response(stream_with_context(generate()), mimetype='text/event-stream')
 
+def _settings_payload_for_caller():
+    """Build the public settings dict for the current user (or global defaults)."""
+    config = _resolve_request_llm_config()
+    payload = config.to_public_dict()
+    payload['emotional_attributes'] = current_app.config.get('emotional_attributes', {})
+    payload['presets'] = public_presets()
+    payload['llm_ready'] = llm_is_ready(config, _extract_llm_api_key())
+    payload['tts_available'] = tts_is_available(
+        config.tts_provider,
+        elevenlabs_key=_extract_elevenlabs_api_key(),
+    )
+    user_id = session.get('user_id')
+    if user_id is not None:
+        Session = current_app.config.get('SESSION_FACTORY')
+        if Session is not None:
+            db_session = Session()
+            try:
+                row = db_session.query(UserSettings).filter(
+                    UserSettings.user_id == user_id
+                ).first()
+                if row is not None and isinstance(row.emotional_attributes, str) and row.emotional_attributes:
+                    payload['emotional_attributes'] = json.loads(row.emotional_attributes)
+            except Exception:
+                current_app.logger.exception('failed to load per-user emotional_attributes')
+            finally:
+                db_session.close()
+    return payload
+
+
 @main.route('/api/settings', methods=['GET'])
 @login_required
 def get_settings():
-    """Retrieve settings from database"""
+    """Retrieve the caller's provider / model settings.
+
+    Falls back to deployment-wide defaults when the user has not saved a
+    personal row yet. Never returns another user's configuration.
+    """
     try:
         Session = current_app.config['SESSION_FACTORY']
-        session = Session()
-
-        # Get the first settings record (or create default if none exists)
-        settings_record = session.query(Settings).first()
-
-        if not settings_record:
-            # Create default settings from current config
-            emotional_attrs = current_app.config.get('emotional_attributes', {})
-
-            settings_record = Settings(
-                min_grok=current_app.config.get('min_grok', 'grok-4-1-fast-non-reasoning'),
-                max_grok=current_app.config.get('max_grok', 'grok-4.3'),
-                emotional_attributes=json.dumps(emotional_attrs),
-            )
-            session.add(settings_record)
-            session.commit()
-
-        # Parse JSON fields
-        emotional_attrs = json.loads(settings_record.emotional_attributes) if settings_record.emotional_attributes else {}
-
-        settings = {
-            'min_grok': settings_record.min_grok,
-            'max_grok': settings_record.max_grok,
-            'emotional_attributes': emotional_attrs,
-        }
-
-        session.close()
-        return jsonify(settings)
+        db_session = Session()
+        try:
+            settings_record = db_session.query(Settings).first()
+            if not settings_record:
+                emotional_attrs = current_app.config.get('emotional_attributes', {})
+                settings_record = Settings(
+                    min_grok=current_app.config.get('min_grok', 'grok-4-1-fast-non-reasoning'),
+                    max_grok=current_app.config.get('max_grok', 'grok-4.3'),
+                    emotional_attributes=json.dumps(emotional_attrs),
+                )
+                db_session.add(settings_record)
+                db_session.commit()
+            if settings_record.emotional_attributes:
+                current_app.config.setdefault(
+                    'emotional_attributes',
+                    json.loads(settings_record.emotional_attributes),
+                )
+        finally:
+            db_session.close()
+        return jsonify(_settings_payload_for_caller())
     except Exception:
         current_app.logger.exception('get_settings failed')
         return jsonify({'error': 'Failed to load settings.'}), 500
 
+
+@main.route('/api/llm/presets', methods=['GET'])
+@login_required
+def llm_presets():
+    return jsonify({'presets': public_presets()}), 200
+
+
 @main.route('/api/settings/save', methods=['POST'])
 @login_required
 def save_settings():
-    """Save settings to database"""
+    """Save provider / model settings for the calling user only.
+
+    A signed-in user can no longer overwrite the global Settings row (and
+    therefore every other player's models). When no session user is present
+    (unit-test apps without LOGIN_REQUIRED), the legacy global row is
+    updated so older fixtures keep working.
+    """
     try:
         data = request.get_json(silent=True) or {}
+        user_id = session.get('user_id')
         Session = current_app.config['SESSION_FACTORY']
-        session = Session()
+        db_session = Session()
+        try:
+            provider = normalize_provider(
+                data.get('provider')
+                or current_app.config.get('llm_provider')
+                or 'xai'
+            )
+            fast_model = (
+                data.get('fast_model')
+                or data.get('model')
+                or data.get('min_grok')
+            )
+            reasoning_model = (
+                data.get('reasoning_model')
+                or data.get('max_grok')
+            )
+            vision_model = data.get('vision_model')
+            tts_provider = normalize_tts_provider(data.get('tts_provider'))
+            raw_base = data.get('base_url')
+            if raw_base:
+                try:
+                    base_url = validate_base_url(raw_base)
+                except ValueError as e:
+                    return jsonify({'status': 'error', 'message': str(e)}), 400
+            else:
+                base_url = None
 
-        # Get or create settings record
-        settings_record = session.query(Settings).first()
+            if user_id is not None:
+                row = db_session.query(UserSettings).filter(
+                    UserSettings.user_id == user_id
+                ).first()
+                if row is None:
+                    row = UserSettings(user_id=user_id)
+                    db_session.add(row)
+                row.provider = provider
+                if base_url is not None:
+                    row.base_url = base_url
+                elif not row.base_url:
+                    row.base_url = resolve_llm_config({'provider': provider}).base_url
+                if fast_model:
+                    row.fast_model = str(fast_model).strip()
+                if reasoning_model:
+                    row.reasoning_model = str(reasoning_model).strip()
+                if vision_model:
+                    row.vision_model = str(vision_model).strip()
+                if 'tts_provider' in data:
+                    row.tts_provider = tts_provider
+                if 'emotional_attributes' in data:
+                    row.emotional_attributes = json.dumps(data.get('emotional_attributes') or {})
+                row.updated_at = datetime.datetime.now()
+                db_session.commit()
+                return jsonify({
+                    'status': 'success',
+                    'message': 'Settings saved successfully',
+                    'settings': _settings_payload_for_caller(),
+                })
 
-        if not settings_record:
-            settings_record = Settings()
-            session.add(settings_record)
-
-        # Update settings
-        settings_record.min_grok = data.get('min_grok', 'grok-4-1-fast-non-reasoning')
-        settings_record.max_grok = data.get('max_grok', 'grok-4.3')
-        settings_record.emotional_attributes = json.dumps(data.get('emotional_attributes', {}))
-        settings_record.updated_at = datetime.datetime.now()
-
-        session.commit()
-
-        # Update app config
-        current_app.config['min_grok'] = settings_record.min_grok
-        current_app.config['max_grok'] = settings_record.max_grok
-        current_app.config['emotional_attributes'] = json.loads(settings_record.emotional_attributes)
-
-        session.close()
-        return jsonify({'status': 'success', 'message': 'Settings saved successfully'})
+            # Legacy path for test apps without a session user: update the
+            # single global Settings row and process config.
+            settings_record = db_session.query(Settings).first()
+            if not settings_record:
+                settings_record = Settings()
+                db_session.add(settings_record)
+            if fast_model:
+                settings_record.min_grok = str(fast_model).strip()
+            if reasoning_model:
+                settings_record.max_grok = str(reasoning_model).strip()
+            if 'emotional_attributes' in data:
+                settings_record.emotional_attributes = json.dumps(
+                    data.get('emotional_attributes') or {}
+                )
+            settings_record.updated_at = datetime.datetime.now()
+            db_session.commit()
+            current_app.config['min_grok'] = settings_record.min_grok
+            current_app.config['max_grok'] = settings_record.max_grok
+            if settings_record.emotional_attributes:
+                current_app.config['emotional_attributes'] = json.loads(
+                    settings_record.emotional_attributes
+                )
+            if data.get('provider'):
+                current_app.config['llm_provider'] = provider
+            if base_url:
+                current_app.config['llm_base_url'] = base_url
+            if fast_model:
+                current_app.config['llm_fast_model'] = str(fast_model).strip()
+            if reasoning_model:
+                current_app.config['llm_reasoning_model'] = str(reasoning_model).strip()
+            if vision_model:
+                current_app.config['llm_vision_model'] = str(vision_model).strip()
+            if 'tts_provider' in data:
+                current_app.config['tts_provider'] = tts_provider
+            return jsonify({'status': 'success', 'message': 'Settings saved successfully'})
+        finally:
+            db_session.close()
     except Exception:
         current_app.logger.exception('save_settings failed')
         return jsonify({'status': 'error', 'message': 'Failed to save settings.'}), 500
@@ -942,11 +1144,23 @@ def _build_turn_context(db_session, seed_id):
     }
 
 
-def _make_gpt_service():
-    """Build a GPTService bound to the per-request Grok API key."""
-    api_key = _extract_grok_api_key()
-    client = OpenAI(api_key=api_key, base_url="https://api.x.ai/v1")
-    return GPTService(client, current_app.config['min_grok'])
+def _elevenlabs_key_if_enabled(llm_config=None):
+    """Return the ElevenLabs key only when that TTS backend is selected."""
+    config = llm_config or _resolve_request_llm_config()
+    if normalize_tts_provider(config.tts_provider) != 'elevenlabs':
+        return None
+    return _extract_elevenlabs_api_key()
+
+
+def _make_gpt_service(tier='fast'):
+    """Build a GPTService bound to the caller's provider, key, and model tier."""
+    config = _resolve_request_llm_config()
+    api_key = _extract_llm_api_key()
+    client = make_openai_client(config, api_key)
+    model = config.model_for_tier(tier)
+    if not model:
+        model = current_app.config.get('min_grok') or 'mock-model'
+    return GPTService(client, model)
 
 
 def _generate_suggestions(gpt_service, context):
@@ -1403,7 +1617,7 @@ def submit_turn(seed_id):
         # ``name_service`` lets the dynamic-character path draw names from
         # the seed's NameLibrary subset, mirroring world-build behavior so
         # mid-game NPCs share the same naming aesthetic as their peers.
-        elevenlabs_api_key = _extract_elevenlabs_api_key()
+        elevenlabs_api_key = _elevenlabs_key_if_enabled()
         current_dt = seed.current_date_time
         name_service = NameService(db_session)
         created_characters = []
@@ -2105,67 +2319,83 @@ def logout():
     # locate the entry, leaving a stale blob in the store until its TTL.
     user_id = session.get('user_id')
     if user_id is not None:
-        _grok_key_store.clear(user_id)
+        _llm_key_store.clear(user_id)
         _elevenlabs_key_store.clear(user_id)
     session.clear()
     return jsonify({'success': True, 'message': 'Logged out successfully'}), 200
 
 
+def _llm_key_status_payload():
+    user_id = session.get('user_id')
+    stored = bool(user_id is not None and _llm_key_store.has(user_id))
+    config = _resolve_request_llm_config()
+    key = _extract_llm_api_key()
+    ready = llm_is_ready(config, key)
+    # ``present`` stays true when the provider is ready so the existing UI
+    # gate (menu buttons, required-key modal) keeps working for local
+    # runtimes that do not need a key, and when the opt-in dev fallback
+    # supplies a server-side key.
+    return {
+        'present': ready,
+        'key_bound': stored or bool(key),
+        'ready': ready,
+        'provider': config.provider,
+        'requires_api_key': config.requires_api_key,
+        'base_url': config.base_url,
+    }
+
+
 @main.route('/api/grok-key', methods=['GET'])
+@main.route('/api/llm-key', methods=['GET'])
 @login_required
 def grok_key_status():
-    """Report whether a Grok key is currently bound to the user's session.
+    """Report whether the caller's LLM provider is ready to play.
 
     The frontend uses this on startup (and after every Save/Clear) to update
-    the cached ``hasValidGrokApiKey`` flag that drives the menu button state
-    and the API-key-required modal. The actual key value is never returned.
+    the cached ready flag that drives the menu button state and the
+    provider-required modal. The actual key value is never returned.
     """
-    user_id = session.get('user_id')
-    present = bool(user_id is not None and _grok_key_store.has(user_id))
-    # In dev, a GROK_API_KEY pulled from .env satisfies the gate too, so
-    # report present so the frontend doesn't surface the API-key-required
-    # modal. Production sets DEV_GROK_API_KEY to None so this is a no-op.
-    if not present and current_app.config.get('DEV_GROK_API_KEY'):
-        present = True
-    return jsonify({'present': present}), 200
+    return jsonify(_llm_key_status_payload()), 200
 
 
 @main.route('/api/grok-key', methods=['POST'])
+@main.route('/api/llm-key', methods=['POST'])
 @login_required
 @limit("20 per hour")
 def grok_key_set():
-    """Bind an xAI API key to the caller's session.
+    """Bind an LLM API key to the caller's session.
 
     The key arrives in the JSON body of this single endpoint, never on any
     other request. It is encrypted with a SECRET_KEY-derived Fernet token
-    and held in process memory under the authenticated user_id; subsequent
-    gated routes look it up via _extract_grok_api_key() without the key
-    travelling on the wire again.
+    and held in process memory under the authenticated user_id.
     """
     data = request.get_json(silent=True) or {}
     api_key = (data.get('api_key') or '').strip()
-    if not _is_valid_grok_key(api_key):
+    if not _is_valid_llm_key(api_key):
         return jsonify({
             'success': False,
-            'message': 'A valid xAI API key (starting with "xai-") is required.'
+            'message': 'A valid API key is required.'
         }), 400
     user_id = session.get('user_id')
     if user_id is None:
-        # login_required already enforces this in production; defensive guard
-        # for ad-hoc apps that mount the blueprint without the gate.
         return jsonify({'success': False, 'message': 'Authentication required.'}), 401
-    _grok_key_store.set(user_id, api_key)
-    return jsonify({'success': True, 'present': True}), 200
+    _llm_key_store.set(user_id, api_key)
+    payload = _llm_key_status_payload()
+    payload['success'] = True
+    return jsonify(payload), 200
 
 
 @main.route('/api/grok-key', methods=['DELETE'])
+@main.route('/api/llm-key', methods=['DELETE'])
 @login_required
 def grok_key_clear():
-    """Drop the user's stored Grok key from the in-memory store."""
+    """Drop the user's stored LLM key from the in-memory store."""
     user_id = session.get('user_id')
     if user_id is not None:
-        _grok_key_store.clear(user_id)
-    return jsonify({'success': True, 'present': False}), 200
+        _llm_key_store.clear(user_id)
+    payload = _llm_key_status_payload()
+    payload['success'] = True
+    return jsonify(payload), 200
 
 
 # --- ElevenLabs key + TTS ---------------------------------------------------
@@ -2281,6 +2511,14 @@ def tts_for_entry(seed_id, entry_id):
             return jsonify({'success': False, 'message': 'Entry not found.'}), 404
 
         voice_id = _resolve_voice_id_for_speaker(db_session, seed_id, entry.speaker)
+        llm_config = _resolve_request_llm_config()
+        tts_provider = normalize_tts_provider(llm_config.tts_provider)
+        if tts_provider != 'elevenlabs':
+            return jsonify({
+                'success': False,
+                'message': 'Server TTS is disabled for the selected provider.',
+                'tts_provider': tts_provider,
+            }), 503
         api_key = _extract_elevenlabs_api_key()
         audio = elevenlabs_service.synthesize(
             api_key, voice_id, entry.text, cache_dir=_tts_cache_dir(),
@@ -2310,15 +2548,12 @@ def check_auth():
 @grok_api_key_required
 @limit("20 per hour")
 def analyze_stereotype():
-    """Analyze an uploaded image and generate a stereotypical character build using Grok Vision API"""
+    """Analyze an uploaded image and generate a stereotypical character build."""
     try:
         data = request.get_json(silent=True) or {}
         image_data = data.get('image_data')
-        # Header-only transport: the @grok_api_key_required decorator already
-        # rejected the request if the header is missing or malformed, so by
-        # this point _extract_grok_api_key() is guaranteed to return a key
-        # that satisfies _is_valid_grok_key().
-        grok_api_key = _extract_grok_api_key()
+        llm_config = _resolve_request_llm_config()
+        llm_api_key = _extract_llm_api_key()
 
         if not image_data:
             return jsonify({'success': False, 'message': 'No image data provided'}), 400
@@ -2328,51 +2563,28 @@ def analyze_stereotype():
             image_data = image_data.split(',')[1]
 
         prompt = STEREOTYPE_ANALYSIS
+        client = make_openai_client(llm_config, llm_api_key)
+        vision_model = llm_config.model_for_tier('vision')
 
-        # Prepare the request to Grok Vision API
-        headers = {
-            'Authorization': f'Bearer {grok_api_key}',
-            'Content-Type': 'application/json'
-        }
-
-        # Grok Vision API expects messages with image content
-        body = {
-            "model": "grok-2-vision-1212",
-            "messages": [
+        completion = client.chat.completions.create(
+            model=vision_model,
+            messages=[
                 {
                     "role": "user",
                     "content": [
-                        {
-                            "type": "text",
-                            "text": prompt
-                        },
+                        {"type": "text", "text": prompt},
                         {
                             "type": "image_url",
                             "image_url": {
                                 "url": f"data:image/jpeg;base64,{image_data}"
-                            }
-                        }
-                    ]
+                            },
+                        },
+                    ],
                 }
             ],
-            "temperature": 0.5
-        }
-
-        # Call Grok Vision API
-        response = requests.post(
-            'https://api.x.ai/v1/chat/completions',
-            json=body,
-            headers=headers,
-            timeout=30
+            temperature=0.5,
         )
-
-        if not response.ok:
-            error_msg = response.json().get('error', {}).get('message', 'Unknown error')
-            return jsonify({'success': False, 'message': f'Grok API error: {error_msg}'}), 400
-
-        # Extract the response
-        grok_response = response.json()
-        content = grok_response['choices'][0]['message']['content']
+        content = (completion.choices[0].message.content or '').strip()
 
         # Parse JSON from the response
         try:

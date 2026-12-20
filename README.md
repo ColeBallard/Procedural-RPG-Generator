@@ -1,13 +1,14 @@
 # Procedural RPG Generator
 
-A personal Flask app for playing a procedurally generated, text-based RPG. Worlds, characters, quests, and turns are generated with **Grok (xAI)**. Optional **ElevenLabs** text-to-speech can narrate transcript lines.
+A personal Flask app for playing a procedurally generated, text-based RPG. Worlds, characters, quests, and turns are generated through any **OpenAI-compatible** AI provider, including OpenRouter, local models (Ollama, LM Studio), OpenAI, xAI, or a custom endpoint. Text-to-speech is optional: disable it, use the browser's Web Speech API, or connect ElevenLabs.
 
 This is a hobby open-source project. Clone it, run it locally, and send a pull request if you want to help. See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow.
 
 ## Features
 
 - **Accounts**: sign up, sign in, stay signed in, and keep each player's worlds private
-- **Procedural world building**: Grok generates locations, geography, NPCs, items, skills, statuses, quests, and relationships for a new seed
+- **Bring your own AI**: per-user provider, base URL, model tiers, and API key
+- **Procedural world building**: the configured model generates locations, geography, NPCs, items, skills, statuses, quests, and relationships for a new seed
 - **Arbiter + dice**: before narration, the Arbiter rules whether an action needs a check, then a D&D-flavoured dice engine resolves it
 - **Turn loop**: free-form actions, transcript history, suggestions, and an in-world clock
 - **Scenarios**: structured battle, dialogue, and trade encounters that temporarily replace the free-form turn loop
@@ -15,17 +16,19 @@ This is a hobby open-source project. Clone it, run it locally, and send a pull r
 - **Location travel**: move between settlements and sub-locations; travel time advances the world clock
 - **Autonomous world events**: off-screen incidents and rumours tick forward while you play
 - **Character, world, and quest management**: stats, inventory, skills, statuses, relationships, map, and quest tracking
-- **Grok model settings**: choose the min/max Grok models used for cheaper vs. heavier calls
-- **Optional ElevenLabs TTS**: bind a key in the UI (or set `ELEVENLABS_API_KEY` in local development) to hear transcript lines
+- **Optional TTS**: disabled by default; browser speech needs no key; ElevenLabs remains available
 
-Narrative generation talks to `https://api.x.ai/v1`. A valid xAI key (starts with `xai-`) is required to play. You can paste it in the in-app API Keys menu. In non-production, `GROK_API_KEY` in `.env` is also accepted as a developer convenience.
+Narrative generation talks to an OpenAI-compatible `/v1/chat/completions` endpoint. Local runtimes can run with no API key. Cloud providers need a key pasted in the in-app API Keys menu. Each signed-in player stores their own provider settings; one user cannot change another user's models.
 
 ## Requirements
 
 - Python 3.12
 - MySQL (the app stores users, seeds, and world state there)
-- An [xAI API key](https://console.x.ai) for actually playing
-- Optional: an [ElevenLabs API key](https://elevenlabs.io) for TTS
+- One of:
+  - An [OpenRouter](https://openrouter.ai) key (including free-tier models)
+  - A local [Ollama](https://ollama.com) or [LM Studio](https://lmstudio.ai) server
+  - An OpenAI, xAI, or other OpenAI-compatible key + base URL
+- Optional: an [ElevenLabs API key](https://elevenlabs.io) for hosted TTS
 
 ## Local development
 
@@ -67,9 +70,36 @@ Edit `.env` and set at least:
 
 - `SECRET_KEY` — a long random string
 - `DB_HOST`, `DB_USER`, `DB_PASS`, `DB_NAME`, `DB_PORT`
-- `GROK_API_KEY` — optional for local play if you prefer to paste the key in the UI; required for live `@pytest.mark.llm` tests
+- `LLM_PROVIDER` — `openrouter`, `ollama`, `lmstudio`, `openai`, `xai`, or `custom`
 
-See `.env.example` for the full list, including session, seeding, and migration flags.
+Provider examples:
+
+```bash
+# OpenRouter (free-tier models available)
+LLM_PROVIDER=openrouter
+LLM_API_KEY=sk-or-...
+LLM_MODEL=openrouter/free
+
+# Local Ollama, no API key
+LLM_PROVIDER=ollama
+LLM_BASE_URL=http://localhost:11434/v1
+LLM_MODEL=llama3.2
+
+# Local LM Studio, no API key
+LLM_PROVIDER=lmstudio
+LLM_BASE_URL=http://localhost:1234/v1
+LLM_MODEL=local-model
+
+# Any other OpenAI-compatible server
+LLM_PROVIDER=custom
+LLM_BASE_URL=http://127.0.0.1:8080/v1
+LLM_MODEL=my-model
+LLM_API_KEY=   # optional if the server does not require one
+```
+
+`ALLOW_DEV_KEY_FALLBACK` is off by default. Set it to `1` only on a trusted local machine if you want the server's env keys to fill in when a player has not saved their own. A key saved in the UI still wins.
+
+See `.env.example` for the full list, including TTS, session, seeding, and migration flags.
 
 ### 5. Initialize and run
 
@@ -82,7 +112,9 @@ python app.py
 
 Open [http://127.0.0.1:5000](http://127.0.0.1:5000). With `FLASK_ENV=development`, the debug server binds to loopback only.
 
-For an existing database that predates a feature, the SQL files in `database/` are the historical migrations. Fresh installs can rely on `app_setup` / `create_all`.
+After signing in, open **Settings** to pick a provider and models, then **API Keys** if the provider needs a key. For TTS, choose Disabled, Browser speech, or ElevenLabs.
+
+For an existing database that predates a feature, the SQL files in `database/` are the historical migrations. Fresh installs can rely on `app_setup` / `create_all`. Existing deployments can apply `database/migration_add_user_settings.sql`.
 
 ## Tests
 
@@ -95,7 +127,7 @@ pytest -q -m "not llm"
 
 Run that from the repository root with the virtualenv activated.
 
-Tests marked `@pytest.mark.llm` call the live Grok API. They are optional and skip automatically when `GROK_API_KEY` (or `XAI_API_KEY`) is unset:
+Tests marked `@pytest.mark.llm` call the live configured LLM API. They are optional and skip automatically when no `LLM_API_KEY` / `GROK_API_KEY` / `XAI_API_KEY` / `OPENROUTER_API_KEY` is set:
 
 ```bash
 pytest -q -m llm

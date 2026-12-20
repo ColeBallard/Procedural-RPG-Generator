@@ -30,7 +30,7 @@ Run tests from the repository root with the virtualenv activated.
 
 The suite uses in-memory SQLite. Dummy `DB_*` values only satisfy import-time config in `app.orm`.
 
-Tests marked `@pytest.mark.llm` call the live Grok API. They are optional: they skip automatically when `GROK_API_KEY` (or `XAI_API_KEY`) is unset. To run them:
+Tests marked `@pytest.mark.llm` call the live configured LLM API. They are optional: they skip automatically when no `LLM_API_KEY` (or `GROK_API_KEY` / `XAI_API_KEY` / `OPENROUTER_API_KEY`) is set. To run them:
 
 ```bash
 pytest -q -m llm

@@ -210,6 +210,7 @@ def session_factory():
 def client(session_factory):
     flask_app = Flask(__name__)
     flask_app.config['SESSION_FACTORY'] = session_factory
+    flask_app.config['tts_provider'] = 'elevenlabs'
     flask_app.register_blueprint(main_blueprint)
     return flask_app.test_client()
 

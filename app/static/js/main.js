@@ -66,6 +66,8 @@ function refreshGrokKeyStatus() {
 // is local-only (per-browser) because it's a UX preference, not a secret.
 let _elevenlabsKeyAvailable = false;
 let _ttsEnabled = false;
+let _ttsProvider = 'none';
+let _llmPresets = [];
 const TTS_ENABLED_STORAGE_KEY = 'tts-enabled';
 // In-flight playback handles. Object URLs for fetched audio are kept around
 // so a second click on the same entry replays without a network round trip.
@@ -112,8 +114,33 @@ function updateElevenLabsKeysViewStatus() {
 // key is configured so the user gets immediate feedback rather than a
 // failed request after clicking. The toggle itself stays clickable so the
 // user can pre-set their preference before saving a key.
+function refreshProviderSettings() {
+    return $.ajax({ url: '/api/settings', type: 'GET' })
+        .then(function (settings) {
+            _ttsProvider = (settings && settings.tts_provider) || 'none';
+            _llmPresets = (settings && settings.presets) || [];
+            updateTtsToggleAvailability();
+            return settings;
+        })
+        .catch(function () {
+            _ttsProvider = 'none';
+            updateTtsToggleAvailability();
+            return null;
+        });
+}
+
+function ttsPlaybackAvailable() {
+    if (_ttsProvider === 'browser') {
+        return typeof window.speechSynthesis !== 'undefined';
+    }
+    if (_ttsProvider === 'elevenlabs') {
+        return hasElevenLabsKey();
+    }
+    return false;
+}
+
 function updateTtsToggleAvailability() {
-    const enabled = hasElevenLabsKey();
+    const enabled = ttsPlaybackAvailable();
     $('.narrative-tts-btn').toggleClass('is-disabled', !enabled);
 }
 
@@ -142,6 +169,9 @@ function loadTtsEnabledFromStorage() {
 }
 
 function stopCurrentTtsPlayback() {
+    if (window.speechSynthesis) {
+        try { window.speechSynthesis.cancel(); } catch (_) {}
+    }
     if (_ttsCurrentAudio) {
         try { _ttsCurrentAudio.pause(); } catch (_) {}
         _ttsCurrentAudio = null;
@@ -204,6 +234,11 @@ function _playTtsForEntryNow(seedId, entryId, $btn) {
     }
     $btn.addClass('is-loading');
 
+    if (_ttsProvider === 'browser') {
+        speakBrowserTts(entryId, $btn);
+        return;
+    }
+
     const cached = _ttsAudioCache.get(entryId);
     if (cached) {
         startAudio(cached, $btn, entryId);
@@ -234,6 +269,36 @@ function _playTtsForEntryNow(seedId, entryId, $btn) {
             // on to the next entry so the player still hears later lines.
             _maybeStartNextInQueue();
         });
+}
+
+function speakBrowserTts(entryId, $btn) {
+    const entry = narrativeEntries.find(item => item.id === entryId);
+    const text = entry && entry.text ? String(entry.text) : '';
+    if (!text || !window.speechSynthesis) {
+        $btn.removeClass('is-loading is-playing');
+        if (_ttsCurrentEntryId === entryId) {
+            _ttsCurrentEntryId = null;
+        }
+        _maybeStartNextInQueue();
+        return;
+    }
+    const utterance = new SpeechSynthesisUtterance(text);
+    $btn.removeClass('is-loading').addClass('is-playing');
+    utterance.onend = function () {
+        if (_ttsCurrentEntryId === entryId) {
+            $btn.removeClass('is-playing');
+            _ttsCurrentEntryId = null;
+        }
+        _maybeStartNextInQueue();
+    };
+    utterance.onerror = function () {
+        $btn.removeClass('is-loading is-playing');
+        if (_ttsCurrentEntryId === entryId) {
+            _ttsCurrentEntryId = null;
+        }
+        _maybeStartNextInQueue();
+    };
+    window.speechSynthesis.speak(utterance);
 }
 
 function startAudio(url, $btn, entryId) {
@@ -608,6 +673,7 @@ function showApp() {
     // and the API Keys view both reflect what the server actually has.
     refreshGrokKeyStatus();
     refreshElevenLabsKeyStatus();
+    refreshProviderSettings();
     // /templates/* is gated by @login_required, so the Handlebars sources
     // can only be fetched after the user is signed in.
     loadFrontendTemplates();
@@ -678,7 +744,7 @@ function updateGameMenuButtonsState() {
     const enabled = hasValidGrokApiKey();
     $('#menu-resume-game-btn, #menu-new-game-btn, #menu-load-game-btn')
         .prop('disabled', !enabled)
-        .attr('title', enabled ? '' : 'Add a valid xAI API key in the API Keys menu to enable.');
+        .attr('title', enabled ? '' : 'Configure an AI provider in Settings / API Keys to enable.');
 }
 
 // Reflect the current key-configured state in the API Keys view: the
@@ -932,7 +998,7 @@ $(document).ready(function () {
         const $msg = $('#api-keys-message');
         const apiKey = ($input.val() || '').trim();
         if (!apiKey) {
-            $msg.text('Enter your xAI API key (starts with "xai-").').show();
+            $msg.text('Enter your AI provider API key.').show();
             return;
         }
         $msg.text('Saving...').show();
@@ -1894,7 +1960,7 @@ $(document).ready(function () {
         // player-input lines so the user doesn't hear their own commands or
         // progress chatter spoken back. The queue path keeps multi-entry
         // turns playing in chronological order instead of overlapping.
-        if (context.id != null && getTtsEnabled() && hasElevenLabsKey()) {
+        if (context.id != null && getTtsEnabled() && ttsPlaybackAvailable()) {
             const speakable = context.kind === 'narration' || context.kind === 'dialogue';
             if (speakable) {
                 const seedId = getLocalStorageItem('current-seed-id');
@@ -2211,19 +2277,43 @@ $(document).ready(function () {
     // ===== SETTINGS FUNCTIONALITY =====
     let currentSettings = null;
 
+    function applyPresetDefaults(providerId, overwriteModels) {
+        const preset = (_llmPresets || []).find(p => p.id === providerId);
+        if (!preset) return;
+        if (preset.base_url) {
+            $('#llm-base-url-input').val(preset.base_url);
+        }
+        if (overwriteModels) {
+            if (preset.default_fast_model) $('#llm-fast-model-input').val(preset.default_fast_model);
+            if (preset.default_reasoning_model) $('#llm-reasoning-model-input').val(preset.default_reasoning_model);
+            if (preset.default_vision_model) $('#llm-vision-model-input').val(preset.default_vision_model);
+        }
+    }
+
     function loadSettings() {
         $.ajax({
             url: '/api/settings',
             type: 'GET',
             success: function(settings) {
                 currentSettings = settings;
+                _llmPresets = settings.presets || [];
+                _ttsProvider = settings.tts_provider || 'none';
+                updateTtsToggleAvailability();
 
-                // Set model dropdowns
-                $('#min-grok-select').val(settings.min_grok);
-                $('#max-grok-select').val(settings.max_grok);
+                $('#llm-provider-select').val(settings.provider || 'xai');
+                $('#llm-base-url-input').val(settings.base_url || '');
+                $('#llm-fast-model-input').val(settings.fast_model || settings.min_grok || '');
+                $('#llm-reasoning-model-input').val(settings.reasoning_model || settings.max_grok || '');
+                $('#llm-vision-model-input').val(settings.vision_model || '');
+                $('#tts-provider-select').val(_ttsProvider);
 
-                // Attach auto-save handlers to dropdowns
-                $('#min-grok-select, #max-grok-select').off('change').on('change', autoSaveSettings);
+                $('#llm-provider-select').off('change').on('change', function () {
+                    applyPresetDefaults(this.value, true);
+                    autoSaveSettings();
+                    refreshGrokKeyStatus();
+                });
+                $('#llm-base-url-input, #llm-fast-model-input, #llm-reasoning-model-input, #llm-vision-model-input, #tts-provider-select')
+                    .off('change').on('change', autoSaveSettings);
             },
             error: function(error) {
                 console.error('Error loading settings:', error);
@@ -2234,8 +2324,14 @@ $(document).ready(function () {
 
     function autoSaveSettings() {
         const settingsData = {
-            min_grok: $('#min-grok-select').val(),
-            max_grok: $('#max-grok-select').val(),
+            provider: $('#llm-provider-select').val(),
+            base_url: $('#llm-base-url-input').val(),
+            fast_model: $('#llm-fast-model-input').val(),
+            reasoning_model: $('#llm-reasoning-model-input').val(),
+            vision_model: $('#llm-vision-model-input').val(),
+            tts_provider: $('#tts-provider-select').val(),
+            min_grok: $('#llm-fast-model-input').val(),
+            max_grok: $('#llm-reasoning-model-input').val(),
         };
 
         $.ajax({
@@ -2244,6 +2340,9 @@ $(document).ready(function () {
             contentType: 'application/json',
             data: JSON.stringify(settingsData),
             success: function() {
+                _ttsProvider = settingsData.tts_provider || 'none';
+                updateTtsToggleAvailability();
+                refreshGrokKeyStatus();
                 $('#settings-message').text('✅ Saved').css('color', 'green').show();
                 setTimeout(() => $('#settings-message').fadeOut(), 2000);
             },
