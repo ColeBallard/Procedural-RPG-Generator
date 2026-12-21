@@ -12,12 +12,21 @@ UnsignedInt = Integer().with_variant(mysql.INTEGER(unsigned=True), 'mysql')
 
 Base = declarative_base()
 
+# Stored on Google-only accounts so legacy NOT NULL password_hash columns
+# still accept the row. Password login treats this value as unusable.
+UNUSABLE_PASSWORD_HASH = '!'
+
+
 class User(Base):
     __tablename__ = 'Users'
     id = Column(Integer, primary_key=True, autoincrement=True)
     username = Column(String(64), unique=True, nullable=False)
     email = Column(String(128), unique=True, nullable=False)
-    password_hash = Column(String(255), nullable=False)
+    # Nullable so OAuth-only accounts can exist without a local password.
+    # Existing SQLite databases may still enforce NOT NULL; those rows use
+    # UNUSABLE_PASSWORD_HASH instead of NULL.
+    password_hash = Column(String(255), nullable=True)
+    google_id = Column(String(255), unique=True, nullable=True, index=True)
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now)
 

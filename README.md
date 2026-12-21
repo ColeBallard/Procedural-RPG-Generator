@@ -6,7 +6,7 @@ This is a hobby open-source project. Clone it, run it locally, and send a pull r
 
 ## Features
 
-- **Accounts**: sign up, sign in, stay signed in, and keep each player's worlds private
+- **Accounts**: sign up, sign in, stay signed in, and keep each player's worlds private. Optional Google sign-in can be enabled with OAuth credentials
 - **Bring your own AI**: per-user provider, base URL, model tiers, and API key
 - **Procedural world building**: the configured model generates locations, geography, NPCs, items, skills, statuses, quests, and relationships for a new seed
 - **Arbiter + dice**: before narration, the Arbiter rules whether an action needs a check, then a D&D-flavoured dice engine resolves it
@@ -112,6 +112,31 @@ LLM_API_KEY=   # optional if the server does not require one
 
 See `.env.example` for the full list, including TTS, session, seeding, and migration flags.
 
+### Optional Google sign-in
+
+Google OAuth is off unless both `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are set. With those values blank, the app keeps username/email + password auth and hides the Google button.
+
+1. Open [Google Cloud Console](https://console.cloud.google.com/) and create or select a project.
+2. Configure the OAuth consent screen (External is fine for local testing). Add your Google account as a test user if the app is still in testing.
+3. Create an OAuth client ID of type **Web application**.
+4. Add these authorized redirect URIs:
+   - `http://localhost:5000/auth/google/callback`
+   - `http://127.0.0.1:5000/auth/google/callback`
+   - `http://localhost:5173/auth/google/callback`
+5. Put the client ID and secret in `.env`:
+
+```bash
+GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=your-client-secret
+# Optional. When unset, the app uses {origin}/auth/google/callback from the
+# incoming request, including X-Forwarded-Proto / X-Forwarded-Host behind a proxy.
+GOOGLE_REDIRECT_URI=
+```
+
+Restart the API after changing `.env`. The login screen then shows **Continue with Google**. If you use the Vite dev server, register the `5173` callback and either leave `GOOGLE_REDIRECT_URI` unset (Vite forwards the original host) or set it to `http://localhost:5173/auth/google/callback`.
+
+Existing databases pick up `Users.google_id` on startup when `AUTO_MIGRATE=1`. You can also apply `database/migration_add_google_oauth.sql` by hand.
+
 ### 5. Initialize and run
 
 ```bash
@@ -147,7 +172,7 @@ Then open [http://127.0.0.1:5000](http://127.0.0.1:5000). Interactive API docs s
 
 After signing in, open **Settings** to pick a provider and models, and to save an API key if the provider needs one. For TTS, choose Disabled, Browser speech, or ElevenLabs.
 
-For an existing database that predates a feature, the SQL files in `database/` are the historical migrations. Fresh installs can rely on `app_setup` / `create_all`. Existing deployments can apply `database/migration_add_user_settings.sql`.
+For an existing database that predates a feature, the SQL files in `database/` are the historical migrations. Fresh installs can rely on `app_setup` / `create_all`. Existing deployments can apply `database/migration_add_user_settings.sql` and `database/migration_add_google_oauth.sql`.
 
 ## Tests
 

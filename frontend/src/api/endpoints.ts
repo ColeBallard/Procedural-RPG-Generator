@@ -1,6 +1,7 @@
 import { apiBlob, apiRequest, streamWorldBuilding } from './client'
 import type {
   AuthCheck,
+  AuthProviders,
   AuthResult,
   CreateSeedResponse,
   ElevenLabsKeyStatus,
@@ -21,6 +22,7 @@ import type {
 
 export const api = {
   checkAuth: () => apiRequest<AuthCheck>('/auth/check'),
+  authProviders: () => apiRequest<AuthProviders>('/auth/providers'),
   signup: (username: string, email: string, password: string) =>
     apiRequest<AuthResult>('/auth/signup', {
       method: 'POST',
