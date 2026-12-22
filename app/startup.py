@@ -30,15 +30,25 @@ from app.orm import NameLibrary, Seed, UserSettings
 log = logging.getLogger(__name__)
 
 
+def apply_schema_migrations(engine):
+    """Apply every idempotent schema extra used at boot and in release phase.
+
+    ``Base.metadata.create_all`` only creates missing tables. These helpers
+    add, rename, or drop columns on tables that already exist so a Heroku
+    release-phase run and a later web-dyno boot see the same schema.
+    """
+    ensure_schema_extras(engine)
+    ensure_table_column_extras(engine)
+    rename_columns(engine)
+    drop_retired_columns(engine)
+    ensure_user_settings_table(engine)
+    ensure_users_google_oauth_schema(engine)
+
+
 def run_startup_tasks(engine, session_factory):
     """Convenience wrapper called from ``createApp``."""
     if os.getenv("AUTO_MIGRATE", "1") != "0":
-        ensure_schema_extras(engine)
-        ensure_table_column_extras(engine)
-        rename_columns(engine)
-        drop_retired_columns(engine)
-        ensure_user_settings_table(engine)
-        ensure_users_google_oauth_schema(engine)
+        apply_schema_migrations(engine)
     if os.getenv("AUTO_SEED_NAMES", "1") != "0":
         maybe_seed_name_library_async(session_factory)
 

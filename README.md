@@ -69,7 +69,7 @@ GRANT ALL PRIVILEGES ON procedural_rpg.* TO 'rpg'@'localhost';
 FLUSH PRIVILEGES;
 ```
 
-Then set `DB_HOST`, `DB_USER`, `DB_PASS`, `DB_NAME`, and `DB_PORT`, or set `DATABASE_URL=mysql+pymysql://...`.
+Then set `DB_HOST`, `DB_USER`, `DB_PASS`, `DB_NAME`, and `DB_PORT`, or set `DATABASE_URL=mysql+pymysql://...`. Heroku JawsDB provides `JAWSDB_URL` as `mysql://...`; the app reads that variable when `DATABASE_URL` is unset and rewrites the scheme to `mysql+pymysql://`.
 
 ### 4. Configure environment variables
 
@@ -144,7 +144,7 @@ python -m scripts.app_setup
 python app.py
 ```
 
-`scripts.app_setup` creates tables, applies idempotent schema extras, and seeds `NameLibrary` when it is empty. The FastAPI app also creates missing tables on startup.
+`scripts.app_setup` creates tables, applies the same idempotent schema extras as app boot, and seeds `NameLibrary` when it is empty. The FastAPI app also creates missing tables on startup.
 
 For frontend work, run the API and the Vite dev server in two terminals:
 
@@ -173,6 +173,19 @@ Then open [http://127.0.0.1:5000](http://127.0.0.1:5000). Interactive API docs s
 After signing in, open **Settings** to pick a provider and models, and to save an API key if the provider needs one. For TTS, choose Disabled, Browser speech, or ElevenLabs.
 
 For an existing database that predates a feature, the SQL files in `database/` are the historical migrations. Fresh installs can rely on `app_setup` / `create_all`. Existing deployments can apply `database/migration_add_user_settings.sql` and `database/migration_add_google_oauth.sql`.
+
+## Heroku
+
+Use the `heroku-26` stack with the Node.js buildpack before the Python buildpack so the React app is built first:
+
+```bash
+heroku buildpacks:clear
+heroku buildpacks:add --index 1 heroku/nodejs
+heroku buildpacks:add --index 2 heroku/python
+heroku stack:set heroku-26
+```
+
+The root `package.json` pins Node 22 and runs `heroku-postbuild` (`cd frontend && npm ci && npm run build`). FastAPI then serves `frontend/dist`. Attach JawsDB MySQL; `JAWSDB_URL` is enough for the release-phase `python -m scripts.app_setup` and the web dyno. Set `SECRET_KEY` (and `SESSION_COOKIE_SECURE=1` behind HTTPS).
 
 ## Tests
 
