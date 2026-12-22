@@ -8,7 +8,7 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/auth': { target: backend, changeOrigin: true },
+      '/auth': { target: backend, changeOrigin: true, xfwd: true },
       '/api': { target: backend, changeOrigin: true },
       '/create_seed': { target: backend, changeOrigin: true },
       '/initialize_world_building': { target: backend, changeOrigin: true },

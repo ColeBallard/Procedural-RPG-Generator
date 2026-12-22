@@ -12,6 +12,10 @@ export interface AuthResult {
   username?: string
 }
 
+export interface AuthProviders {
+  google: boolean
+}
+
 export interface ProviderPreset {
   id: ProviderId | string
   label: string

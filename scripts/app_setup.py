@@ -41,7 +41,11 @@ def main():
     from app.db import get_engine
     from app.orm import Base, NameLibrary
     engine = get_engine()
-    from app.startup import _default_seed_argv, ensure_schema_extras
+    from app.startup import (
+        _default_seed_argv,
+        ensure_schema_extras,
+        ensure_users_google_oauth_schema,
+    )
 
     log.info("Step 1/4: Base.metadata.create_all")
     Base.metadata.create_all(engine)
@@ -49,6 +53,7 @@ def main():
     if os.getenv("AUTO_MIGRATE", "1") != "0":
         log.info("Step 2/4: ensure_schema_extras")
         ensure_schema_extras(engine)
+        ensure_users_google_oauth_schema(engine)
     else:
         log.info("Step 2/4: skipped (AUTO_MIGRATE=0)")
 

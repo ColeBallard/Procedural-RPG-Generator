@@ -75,7 +75,12 @@ export default function App() {
       </header>
 
       {!auth.username ? (
-        <AuthScreen error={auth.error} onLogin={auth.login} onSignup={auth.signup} />
+        <AuthScreen
+          error={auth.error}
+          googleEnabled={auth.googleEnabled}
+          onLogin={auth.login}
+          onSignup={auth.signup}
+        />
       ) : view === 'menu' ? (
         <MainMenu
           username={auth.username}

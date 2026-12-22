@@ -38,6 +38,7 @@ def run_startup_tasks(engine, session_factory):
         rename_columns(engine)
         drop_retired_columns(engine)
         ensure_user_settings_table(engine)
+        ensure_users_google_oauth_schema(engine)
     if os.getenv("AUTO_SEED_NAMES", "1") != "0":
         maybe_seed_name_library_async(session_factory)
 
@@ -103,6 +104,96 @@ def ensure_user_settings_table(engine):
         UserSettings.__table__.create(engine, checkfirst=True)
     except Exception as e:
         log.warning("ensure_user_settings_table: %s", e)
+
+
+def _users_has_unique_google_id(inspector) -> bool:
+    try:
+        indexes = inspector.get_indexes("Users")
+    except Exception:
+        indexes = []
+    for idx in indexes:
+        cols = list(idx.get("column_names") or [])
+        if idx.get("unique") and cols == ["google_id"]:
+            return True
+    try:
+        uniques = inspector.get_unique_constraints("Users")
+    except Exception:
+        uniques = []
+    for constraint in uniques:
+        cols = list(constraint.get("column_names") or [])
+        if cols == ["google_id"]:
+            return True
+    return False
+
+
+def ensure_users_google_oauth_schema(engine):
+    """Add Google OAuth columns on existing ``Users`` tables.
+
+    Idempotent on SQLite and MySQL. Existing password accounts keep their
+    hashes. ``google_id`` is nullable so current rows stay valid. On MySQL,
+    ``password_hash`` is relaxed to NULL for OAuth-only users; SQLite cannot
+    drop NOT NULL without a table rebuild, so those databases keep the
+    original constraint and OAuth-only rows store ``UNUSABLE_PASSWORD_HASH``.
+    """
+    try:
+        inspector = inspect(engine)
+        columns = {c["name"]: c for c in inspector.get_columns("Users")}
+    except Exception as e:
+        log.warning("ensure_users_google_oauth_schema: could not inspect Users: %s", e)
+        return
+
+    dialect = engine.dialect.name
+    with engine.begin() as conn:
+        if "google_id" not in columns:
+            try:
+                conn.execute(text("ALTER TABLE Users ADD COLUMN google_id VARCHAR(255)"))
+                log.info("ensure_users_google_oauth_schema: added Users.google_id")
+            except Exception as e:
+                refreshed = {c["name"] for c in inspect(engine).get_columns("Users")}
+                if "google_id" not in refreshed:
+                    log.error(
+                        "ensure_users_google_oauth_schema: failed to add Users.google_id: %s",
+                        e,
+                    )
+                    return
+
+        inspector = inspect(engine)
+        if not _users_has_unique_google_id(inspector):
+            try:
+                if dialect == "sqlite":
+                    conn.execute(text(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS "
+                        "uq_users_google_id ON Users (google_id)"
+                    ))
+                else:
+                    conn.execute(text(
+                        "ALTER TABLE Users ADD UNIQUE INDEX "
+                        "uq_users_google_id (google_id)"
+                    ))
+                log.info("ensure_users_google_oauth_schema: added unique index on Users.google_id")
+            except Exception as e:
+                if not _users_has_unique_google_id(inspect(engine)):
+                    log.error(
+                        "ensure_users_google_oauth_schema: failed to index Users.google_id: %s",
+                        e,
+                    )
+
+        password_col = columns.get("password_hash")
+        if (
+            dialect == "mysql"
+            and password_col is not None
+            and password_col.get("nullable") is False
+        ):
+            try:
+                conn.execute(text(
+                    "ALTER TABLE Users MODIFY password_hash VARCHAR(255) NULL"
+                ))
+                log.info("ensure_users_google_oauth_schema: Users.password_hash is now nullable")
+            except Exception as e:
+                log.error(
+                    "ensure_users_google_oauth_schema: failed to relax Users.password_hash: %s",
+                    e,
+                )
 
 
 def ensure_schema_extras(engine):

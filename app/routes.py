@@ -19,7 +19,7 @@ from app.orm import (
     Seed, User, Settings, UserSettings, Character, Location, LocationConnection,
     GeographicFeature, Event, EventCharacter, Quest, CharacterItem, Item,
     CharacterSkill, Skill, CharacterStatus, Status, CharacterRelationship,
-    TranscriptEntry, Scenario,
+    TranscriptEntry, Scenario, UNUSABLE_PASSWORD_HASH,
 )
 from app.services import transcript_service
 from app.services import elevenlabs_service
@@ -2263,6 +2263,23 @@ def signup():
     finally:
         db_session.close()
 
+def _password_matches(password_hash, password):
+    """Return True only when ``password_hash`` is a real local hash.
+
+    OAuth-only accounts store ``None`` or ``UNUSABLE_PASSWORD_HASH``. Werkzeug
+    raises if asked to check a missing hash, so those cases must fail closed
+    with the same invalid-credentials result as a wrong password.
+    """
+    if not password_hash or not isinstance(password_hash, str):
+        return False
+    if password_hash == UNUSABLE_PASSWORD_HASH:
+        return False
+    try:
+        return check_password_hash(password_hash, password)
+    except (ValueError, TypeError):
+        return False
+
+
 @limit("20 per minute")
 def login():
     data = request.get_json(silent=True) or {}
@@ -2279,7 +2296,7 @@ def login():
     try:
         user = db_session.query(User).filter(User.username == username).first()
 
-        if not user or not check_password_hash(user.password_hash, password):
+        if not user or not _password_matches(user.password_hash, password):
             return jsonify({'success': False, 'message': 'Invalid username or password'}, 401)
 
         # Set session. When the caller opted in to "Stay signed in", mark the

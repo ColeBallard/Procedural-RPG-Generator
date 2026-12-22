@@ -75,6 +75,16 @@ a { color: var(--gold-2); }
   width: 100%; background: #0d1419; border: 1px solid var(--line); border-radius: 10px;
   padding: 0.65rem 0.75rem;
 }
+.google-btn {
+  display: flex; align-items: center; justify-content: center; gap: 0.65rem;
+  width: 100%; margin: 0.4rem 0 0.2rem; padding: 0.7rem 0.95rem;
+  border-radius: 999px; border: 1px solid var(--line); background: #f7f3ea;
+  color: #1a1208; font-weight: 600; text-decoration: none;
+}
+.google-btn:hover { filter: brightness(0.97); }
+.google-icon { width: 18px; height: 18px; flex: 0 0 auto; }
+.auth-divider { text-align: center; margin: 0.85rem 0 1rem; }
+
 .error-banner, .ok-banner {
   border-radius: 10px; padding: 0.6rem 0.75rem; margin: 0.6rem 0;
 }
