@@ -185,7 +185,7 @@ heroku buildpacks:add --index 2 heroku/python
 heroku stack:set heroku-26
 ```
 
-The root `package.json` pins Node 22 and runs `heroku-postbuild` (`cd frontend && npm ci && npm run build`). FastAPI then serves `frontend/dist`. Attach JawsDB MySQL; `JAWSDB_URL` is enough for the release-phase `python -m scripts.app_setup` and the web dyno. Set `SECRET_KEY` (and `SESSION_COOKIE_SECURE=1` behind HTTPS).
+The root `package.json` pins Node 22 and runs `heroku-postbuild` (`cd frontend && npm ci --include=dev && npm run build`). `--include=dev` is required because Heroku sets `NODE_ENV=production` during the Node.js build, which would otherwise skip `typescript` and `vite`. FastAPI then serves `frontend/dist`. Attach JawsDB MySQL; `JAWSDB_URL` is enough for the release-phase `python -m scripts.app_setup` and the web dyno. Set `SECRET_KEY` (and `SESSION_COOKIE_SECURE=1` behind HTTPS).
 
 ## Tests
 
