@@ -39,6 +39,7 @@ def test_openapi_docs_are_exposed(session_factory):
 
 def test_sqlite_fallback_when_db_env_missing(monkeypatch, tmp_path):
     monkeypatch.delenv('DATABASE_URL', raising=False)
+    monkeypatch.delenv('JAWSDB_URL', raising=False)
     monkeypatch.delenv('DB_HOST', raising=False)
     monkeypatch.delenv('DB_USER', raising=False)
     monkeypatch.delenv('DB_PASS', raising=False)
@@ -58,8 +59,34 @@ def test_database_url_takes_precedence(monkeypatch):
     assert resolve_database_url() == 'sqlite:////tmp/custom-rpg.db'
 
 
+def test_jawsdb_mysql_url_uses_pymysql(monkeypatch):
+    monkeypatch.delenv('DATABASE_URL', raising=False)
+    monkeypatch.setenv(
+        'JAWSDB_URL',
+        'mysql://jaws:secret@host.example:3306/heroku_db',
+    )
+    assert resolve_database_url() == (
+        'mysql+pymysql://jaws:secret@host.example:3306/heroku_db'
+    )
+
+
+def test_database_url_mysql_scheme_rewrites_to_pymysql(monkeypatch):
+    monkeypatch.setenv(
+        'DATABASE_URL',
+        'mysql://heroku:secret@host.example:3306/heroku_db',
+    )
+    monkeypatch.setenv(
+        'JAWSDB_URL',
+        'mysql://ignored:secret@other.example:3306/other_db',
+    )
+    assert resolve_database_url() == (
+        'mysql+pymysql://heroku:secret@host.example:3306/heroku_db'
+    )
+
+
 def test_mysql_credentials_are_url_encoded(monkeypatch):
     monkeypatch.delenv('DATABASE_URL', raising=False)
+    monkeypatch.delenv('JAWSDB_URL', raising=False)
     monkeypatch.setenv('DB_HOST', 'db.example')
     monkeypatch.setenv('DB_USER', 'rpg@user')
     monkeypatch.setenv('DB_PASS', 'p@ss:w/ord#1')

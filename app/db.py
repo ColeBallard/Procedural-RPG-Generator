@@ -4,8 +4,13 @@ Engine creation is deferred until first use so importing ``app.orm`` or
 ``app`` never requires MySQL credentials. Resolution order:
 
 1. ``DATABASE_URL`` when set
-2. MySQL from ``DB_HOST`` / ``DB_USER`` / ``DB_PASS`` / ``DB_NAME``
-3. SQLite fallback at ``<repo>/instance/rpg.db`` (absolute path)
+2. ``JAWSDB_URL`` (Heroku JawsDB add-on) when ``DATABASE_URL`` is unset
+3. MySQL from ``DB_HOST`` / ``DB_USER`` / ``DB_PASS`` / ``DB_NAME``
+4. SQLite fallback at ``<repo>/instance/rpg.db`` (absolute path)
+
+Heroku and JawsDB publish ``mysql://`` URLs. SQLAlchemy maps that scheme
+to MySQLdb, which this app does not install, so ``mysql://`` and
+``mysql+mysqldb://`` are rewritten to ``mysql+pymysql://``.
 """
 from __future__ import annotations
 
@@ -47,11 +52,23 @@ def mysql_url_from_env() -> str | None:
     return f"mysql+pymysql://{user_enc}:{pass_enc}@{host}:{port}/{database}"
 
 
+def normalize_database_url(url: str) -> str:
+    """Rewrite bare MySQL URLs to the PyMySQL dialect this app installs."""
+    if url.startswith("mysql://"):
+        return "mysql+pymysql://" + url[len("mysql://"):]
+    if url.startswith("mysql+mysqldb://"):
+        return "mysql+pymysql://" + url[len("mysql+mysqldb://"):]
+    return url
+
+
 def resolve_database_url() -> str:
     """Return the SQLAlchemy URL for this process."""
     explicit = (os.getenv("DATABASE_URL") or "").strip()
     if explicit:
-        return explicit
+        return normalize_database_url(explicit)
+    jawsdb = (os.getenv("JAWSDB_URL") or "").strip()
+    if jawsdb:
+        return normalize_database_url(jawsdb)
     mysql = mysql_url_from_env()
     if mysql:
         return mysql

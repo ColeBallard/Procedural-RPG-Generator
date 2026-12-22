@@ -9,8 +9,9 @@ idempotent so re-runs are safe.
 
 Steps:
   1. ``Base.metadata.create_all`` so any newly-defined tables exist.
-  2. Idempotent column adds on already-existing tables (delegated to
-     ``app/startup.ensure_schema_extras``).
+  2. The same idempotent schema extras app boot runs
+     (``app/startup.apply_schema_migrations``): column adds, renames,
+     retired-column drops, ``UserSettings``, and Google OAuth columns.
   3. Best-effort install of ``fantasynames`` (the post_compile hook
      already installs it in the slug; this is a fallback for ad-hoc
      environments that ran the script directly).
@@ -43,17 +44,15 @@ def main():
     engine = get_engine()
     from app.startup import (
         _default_seed_argv,
-        ensure_schema_extras,
-        ensure_users_google_oauth_schema,
+        apply_schema_migrations,
     )
 
     log.info("Step 1/4: Base.metadata.create_all")
     Base.metadata.create_all(engine)
 
     if os.getenv("AUTO_MIGRATE", "1") != "0":
-        log.info("Step 2/4: ensure_schema_extras")
-        ensure_schema_extras(engine)
-        ensure_users_google_oauth_schema(engine)
+        log.info("Step 2/4: apply_schema_migrations")
+        apply_schema_migrations(engine)
     else:
         log.info("Step 2/4: skipped (AUTO_MIGRATE=0)")
 

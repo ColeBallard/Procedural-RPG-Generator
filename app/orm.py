@@ -5,9 +5,9 @@ from sqlalchemy.dialects import mysql
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import relationship
 
-# Existing tables (created via database/ddl.sql) use ``int unsigned`` for id /
-# seed_id columns. New tables created through ``Base.metadata.create_all`` must
-# match that signedness or MySQL rejects the foreign key with errno 3780.
+# Canonical MySQL schema (database/ddl.sql) uses ``int unsigned`` for every
+# primary key and foreign key. ``Base.metadata.create_all`` must emit the same
+# signedness or MySQL rejects the FK with errno 3780. SQLite ignores unsigned.
 UnsignedInt = Integer().with_variant(mysql.INTEGER(unsigned=True), 'mysql')
 
 Base = declarative_base()
@@ -19,7 +19,7 @@ UNUSABLE_PASSWORD_HASH = '!'
 
 class User(Base):
     __tablename__ = 'Users'
-    id = Column(Integer, primary_key=True, autoincrement=True)
+    id = Column(UnsignedInt, primary_key=True, autoincrement=True)
     username = Column(String(64), unique=True, nullable=False)
     email = Column(String(128), unique=True, nullable=False)
     # Nullable so OAuth-only accounts can exist without a local password.
@@ -32,12 +32,12 @@ class User(Base):
 
 class Seed(Base):
     __tablename__ = 'Seeds'
-    id = Column(Integer, primary_key=True, default=lambda: random.randint(100000, 999999))
+    id = Column(UnsignedInt, primary_key=True, default=lambda: random.randint(100000, 999999))
     # Owning user. Nullable so the column can be added on existing databases
     # without a backfill; routes treat ``user_id IS NULL`` as inaccessible
     # when LOGIN_REQUIRED is on so orphaned legacy seeds are not exposed
     # to other users.
-    user_id = Column(Integer, ForeignKey('Users.id'))
+    user_id = Column(UnsignedInt, ForeignKey('Users.id'))
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now)
     current_date_time = Column(DateTime)
@@ -59,8 +59,8 @@ class Seed(Base):
 
 class Character(Base):
     __tablename__ = 'Characters'
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    seed_id = Column(Integer, ForeignKey('Seeds.id'), nullable=False)
+    id = Column(UnsignedInt, primary_key=True, autoincrement=True)
+    seed_id = Column(UnsignedInt, ForeignKey('Seeds.id'), nullable=False)
     main_character = Column(Boolean, default=False)
     alive = Column(Boolean, default=True)
     name = Column(String(64))
@@ -90,14 +90,14 @@ class Character(Base):
     # first top-level Location (the historical starting location). Used
     # by app/services/travel_service.py to drive the /travel endpoint and
     # by _build_turn_context to anchor the prompt's "Current location".
-    current_location_id = Column(Integer, ForeignKey('Locations.id'))
+    current_location_id = Column(UnsignedInt, ForeignKey('Locations.id'))
     seed = relationship('Seed', back_populates='characters')
     current_location = relationship('Location', foreign_keys=[current_location_id])
 
 
 class Item(Base):
     __tablename__ = 'Items'
-    id = Column(Integer, primary_key=True, autoincrement=True)
+    id = Column(UnsignedInt, primary_key=True, autoincrement=True)
     name = Column(String(64))
     description = Column(Text)
     type = Column(String(64))
@@ -109,10 +109,10 @@ class Item(Base):
 
 class CharacterItem(Base):
     __tablename__ = 'CharacterItems'
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    seed_id = Column(Integer, ForeignKey('Seeds.id'), nullable=False)
-    character_id = Column(Integer, ForeignKey('Characters.id'), nullable=False)
-    item_id = Column(Integer, ForeignKey('Items.id'), nullable=False)
+    id = Column(UnsignedInt, primary_key=True, autoincrement=True)
+    seed_id = Column(UnsignedInt, ForeignKey('Seeds.id'), nullable=False)
+    character_id = Column(UnsignedInt, ForeignKey('Characters.id'), nullable=False)
+    item_id = Column(UnsignedInt, ForeignKey('Items.id'), nullable=False)
     quantity = Column(Integer)
     condition = Column(Float)
     created_at = Column(DateTime, default=datetime.now)
@@ -124,7 +124,7 @@ class CharacterItem(Base):
 
 class Quest(Base):
     __tablename__ = 'Quests'
-    id = Column(Integer, primary_key=True, autoincrement=True)
+    id = Column(UnsignedInt, primary_key=True, autoincrement=True)
     name = Column(String(128))
     description = Column(Text)
     start_date_time = Column(DateTime)
@@ -133,7 +133,7 @@ class Quest(Base):
     end_turn = Column(Integer)
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now)
-    seed_id = Column(Integer, ForeignKey('Seeds.id'), nullable=False)
+    seed_id = Column(UnsignedInt, ForeignKey('Seeds.id'), nullable=False)
     currency_reward = Column(Integer)
     exp_reward = Column(Integer)
     seed = relationship('Seed', back_populates='quests')
@@ -143,10 +143,10 @@ class Quest(Base):
 
 class CharacterQuest(Base):
     __tablename__ = 'CharacterQuests'
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    seed_id = Column(Integer, ForeignKey('Seeds.id'), nullable=False)
-    character_id = Column(Integer, ForeignKey('Characters.id'), nullable=False)
-    quest_id = Column(Integer, ForeignKey('Quests.id'), nullable=False)
+    id = Column(UnsignedInt, primary_key=True, autoincrement=True)
+    seed_id = Column(UnsignedInt, ForeignKey('Seeds.id'), nullable=False)
+    character_id = Column(UnsignedInt, ForeignKey('Characters.id'), nullable=False)
+    quest_id = Column(UnsignedInt, ForeignKey('Quests.id'), nullable=False)
     progress = Column(Float)
     current_step = Column(SmallInteger)
     created_at = Column(DateTime, default=datetime.now)
@@ -158,10 +158,10 @@ class CharacterQuest(Base):
 
 class CharacterRelationship(Base):
     __tablename__ = 'CharacterRelationships'
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    seed_id = Column(Integer, ForeignKey('Seeds.id'), nullable=False)
-    character_id = Column(Integer, ForeignKey('Characters.id'), nullable=False)
-    related_character_id = Column(Integer, ForeignKey('Characters.id'), nullable=False)
+    id = Column(UnsignedInt, primary_key=True, autoincrement=True)
+    seed_id = Column(UnsignedInt, ForeignKey('Seeds.id'), nullable=False)
+    character_id = Column(UnsignedInt, ForeignKey('Characters.id'), nullable=False)
+    related_character_id = Column(UnsignedInt, ForeignKey('Characters.id'), nullable=False)
     relationship_type = Column(String(64))
     attraction = Column(SmallInteger, default=5)
     respect = Column(SmallInteger, default=5)
@@ -177,7 +177,7 @@ class CharacterRelationship(Base):
 
 class Skill(Base):
     __tablename__ = 'Skills'
-    id = Column(Integer, primary_key=True, autoincrement=True)
+    id = Column(UnsignedInt, primary_key=True, autoincrement=True)
     name = Column(String(64))
     description = Column(Text)
     created_at = Column(DateTime, default=datetime.now)
@@ -185,10 +185,10 @@ class Skill(Base):
 
 class CharacterSkill(Base):
     __tablename__ = 'CharacterSkills'
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    seed_id = Column(Integer, ForeignKey('Seeds.id'), nullable=False)
-    character_id = Column(Integer, ForeignKey('Characters.id'), nullable=False)
-    skill_id = Column(Integer, ForeignKey('Skills.id'), nullable=False)
+    id = Column(UnsignedInt, primary_key=True, autoincrement=True)
+    seed_id = Column(UnsignedInt, ForeignKey('Seeds.id'), nullable=False)
+    character_id = Column(UnsignedInt, ForeignKey('Characters.id'), nullable=False)
+    skill_id = Column(UnsignedInt, ForeignKey('Skills.id'), nullable=False)
     level = Column(SmallInteger)
     exp_points = Column(BigInteger)
     created_at = Column(DateTime, default=datetime.now)
@@ -200,7 +200,7 @@ class CharacterSkill(Base):
 # Statuses
 class Status(Base):
     __tablename__ = 'Statuses'
-    id = Column(Integer, primary_key=True, autoincrement=True)
+    id = Column(UnsignedInt, primary_key=True, autoincrement=True)
     name = Column(String(64))
     description = Column(Text)
     type = Column(String(64))
@@ -210,10 +210,10 @@ class Status(Base):
 
 class CharacterStatus(Base):
     __tablename__ = 'CharacterStatuses'
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    seed_id = Column(Integer, ForeignKey('Seeds.id'), nullable=False)
-    character_id = Column(Integer, ForeignKey('Characters.id'), nullable=False)
-    status_id = Column(Integer, ForeignKey('Statuses.id'), nullable=False)
+    id = Column(UnsignedInt, primary_key=True, autoincrement=True)
+    seed_id = Column(UnsignedInt, ForeignKey('Seeds.id'), nullable=False)
+    character_id = Column(UnsignedInt, ForeignKey('Characters.id'), nullable=False)
+    status_id = Column(UnsignedInt, ForeignKey('Statuses.id'), nullable=False)
     active = Column(Boolean)
     end_date_time = Column(DateTime)
     created_at = Column(DateTime, default=datetime.now)
@@ -225,14 +225,14 @@ class CharacterStatus(Base):
 # Events and Locations
 class Event(Base):
     __tablename__ = 'Events'
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    seed_id = Column(Integer, ForeignKey('Seeds.id'), nullable=False)
+    id = Column(UnsignedInt, primary_key=True, autoincrement=True)
+    seed_id = Column(UnsignedInt, ForeignKey('Seeds.id'), nullable=False)
     name = Column(String(64))
     description = Column(Text)
     start_date_time = Column(DateTime)
     end_date_time = Column(DateTime)
     type = Column(String(64))
-    location_id = Column(Integer, ForeignKey('Locations.id'), nullable=False)
+    location_id = Column(UnsignedInt, ForeignKey('Locations.id'), nullable=False)
     start_turn = Column(Integer)
     end_turn = Column(Integer)
     created_at = Column(DateTime, default=datetime.now)
@@ -242,10 +242,10 @@ class Event(Base):
 
 class EventCharacter(Base):
     __tablename__ = 'EventCharacters'
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    seed_id = Column(Integer, ForeignKey('Seeds.id'), nullable=False)
-    character_id = Column(Integer, ForeignKey('Characters.id'), nullable=False)
-    event_id = Column(Integer, ForeignKey('Events.id'), nullable=False)
+    id = Column(UnsignedInt, primary_key=True, autoincrement=True)
+    seed_id = Column(UnsignedInt, ForeignKey('Seeds.id'), nullable=False)
+    character_id = Column(UnsignedInt, ForeignKey('Characters.id'), nullable=False)
+    event_id = Column(UnsignedInt, ForeignKey('Events.id'), nullable=False)
     role = Column(String(64))
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now)
@@ -255,8 +255,8 @@ class EventCharacter(Base):
 
 class Location(Base):
     __tablename__ = 'Locations'
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    seed_id = Column(Integer, ForeignKey('Seeds.id'), nullable=False)
+    id = Column(UnsignedInt, primary_key=True, autoincrement=True)
+    seed_id = Column(UnsignedInt, ForeignKey('Seeds.id'), nullable=False)
     name = Column(String(64))
     description = Column(Text)
     longitude = Column(Float)
@@ -264,7 +264,7 @@ class Location(Base):
     type = Column(String(64))
     climate = Column(String(32))
     terrain = Column(String(64))
-    parent_id = Column(Integer, ForeignKey('Locations.id'))
+    parent_id = Column(UnsignedInt, ForeignKey('Locations.id'))
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now)
     seed = relationship('Seed')
@@ -328,13 +328,13 @@ class GeographicFeature(Base):
 # QuestSteps
 class QuestStep(Base):
     __tablename__ = 'QuestSteps'
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    quest_id = Column(Integer, ForeignKey('Quests.id'), nullable=False)
+    id = Column(UnsignedInt, primary_key=True, autoincrement=True)
+    quest_id = Column(UnsignedInt, ForeignKey('Quests.id'), nullable=False)
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now)
     order = Column(SmallInteger)
     quest = relationship('Quest', back_populates='steps')
-    seed_id = Column(Integer, ForeignKey('Seeds.id'), nullable=False)
+    seed_id = Column(UnsignedInt, ForeignKey('Seeds.id'), nullable=False)
     seed = relationship('Seed')
 
 # NameLibrary: pre-seeded pool of names sourced from external libraries.
@@ -342,7 +342,7 @@ class QuestStep(Base):
 # time by NameService to assign names that match the seed's chosen themes.
 class NameLibrary(Base):
     __tablename__ = 'NameLibrary'
-    id = Column(Integer, primary_key=True, autoincrement=True)
+    id = Column(UnsignedInt, primary_key=True, autoincrement=True)
     source = Column(String(32), nullable=False, index=True)
     theme = Column(String(64), nullable=False, index=True)
     gender = Column(String(16), nullable=False, default='any', index=True)
@@ -421,7 +421,7 @@ class ScenarioParticipant(Base):
 # Settings (global defaults; per-user rows live in UserSettings)
 class Settings(Base):
     __tablename__ = 'Settings'
-    id = Column(Integer, primary_key=True, autoincrement=True)
+    id = Column(UnsignedInt, primary_key=True, autoincrement=True)
     min_grok = Column(String(64), default='grok-4-1-fast-non-reasoning')
     max_grok = Column(String(64), default='grok-4.3')
     emotional_attributes = Column(Text)  # JSON string
@@ -437,8 +437,8 @@ class UserSettings(Base):
     another player's provider or model selection.
     """
     __tablename__ = 'UserSettings'
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    user_id = Column(Integer, ForeignKey('Users.id'), unique=True, nullable=False)
+    id = Column(UnsignedInt, primary_key=True, autoincrement=True)
+    user_id = Column(UnsignedInt, ForeignKey('Users.id'), unique=True, nullable=False)
     provider = Column(String(32), default='xai')
     base_url = Column(String(255))
     fast_model = Column(String(128))
