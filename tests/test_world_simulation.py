@@ -105,6 +105,24 @@ def _full_ctx():
                             'transcript', 'world_clock')}
 
 
+def test_maybe_simulate_persists_event_with_derived_name(world, db_session):
+    gpt = MagicMock()
+    gpt.get_structured.return_value = BackgroundEventsOut.model_validate({
+        'events': [{
+            'location_name': 'Keep',
+            'description': 'Smoke on the horizon.',
+            'participant_names': ['Marek'],
+        }],
+    })
+    events, entries = ws.maybe_simulate(
+        db_session, 1, gpt, context=_full_ctx(),
+        session_factory=world['session_factory'],
+    )
+    assert len(events) == 1
+    assert events[0].name == 'News from Keep'
+    assert 'News from Keep' in entries[0]['text']
+
+
 def test_maybe_simulate_drops_unmatched_locations(world, db_session):
     gpt = MagicMock()
     gpt.get_structured.return_value = BackgroundEventsOut(events=[

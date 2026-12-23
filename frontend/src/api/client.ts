@@ -1,4 +1,4 @@
-import type { WorldBuildEvent } from './types'
+import type { TurnResponse, TurnStreamEvent, WorldBuildEvent } from './types'
 
 const CSRF_COOKIE = 'csrf_token'
 const CSRF_HEADER = 'X-CSRF-Token'
@@ -101,6 +101,41 @@ export async function apiBlob(path: string): Promise<Blob> {
   return response.blob()
 }
 
+async function readSseStream<T>(
+  response: Response,
+  onEvent: (event: T) => void,
+  emptyMessage: string,
+): Promise<void> {
+  if (!response.body) {
+    throw new ApiError(emptyMessage, 500, null)
+  }
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const chunks = buffer.split('\n\n')
+    buffer = chunks.pop() || ''
+    for (const chunk of chunks) {
+      const dataLine = chunk
+        .split('\n')
+        .filter((line) => line.startsWith('data: '))
+        .map((line) => line.slice(6))
+        .join('')
+      if (!dataLine) continue
+      try {
+        onEvent(JSON.parse(dataLine) as T)
+      } catch {
+        // Ignore malformed SSE frames; the stream continues.
+      }
+    }
+  }
+}
+
 export async function streamWorldBuilding(
   seedId: number,
   seedData: unknown,
@@ -127,34 +162,61 @@ export async function streamWorldBuilding(
       payload,
     )
   }
-  if (!response.body) {
-    throw new ApiError('World building stream was empty', 500, null)
-  }
+  await readSseStream(response, onEvent, 'World building stream was empty')
+}
 
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
+export async function streamTurn(
+  seedId: number,
+  action: string,
+  onEvent?: (event: TurnStreamEvent) => void,
+  seed_data = '',
+): Promise<TurnResponse> {
+  const response = await fetch(`/api/seed/${seedId}/turn/stream`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      [CSRF_HEADER]: readCsrfToken(),
+    },
+    body: JSON.stringify({ action, seed_data }),
+  })
 
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    const chunks = buffer.split('\n\n')
-    buffer = chunks.pop() || ''
-    for (const chunk of chunks) {
-      const dataLine = chunk
-        .split('\n')
-        .filter((line) => line.startsWith('data: '))
-        .map((line) => line.slice(6))
-        .join('')
-      if (!dataLine) continue
-      try {
-        onEvent(JSON.parse(dataLine) as WorldBuildEvent)
-      } catch {
-        // Ignore malformed SSE frames; the stream continues.
-      }
+  const contentType = response.headers.get('content-type') || ''
+  if (!response.ok || contentType.includes('application/json')) {
+    const payload = await parseBody(response)
+    if (!response.ok) {
+      throw new ApiError(
+        errorMessage(payload, `Turn failed (${response.status})`),
+        response.status,
+        payload,
+      )
     }
+    return payload as TurnResponse
   }
+
+  let complete: TurnResponse | null = null
+  let streamError: ApiError | null = null
+  await readSseStream<TurnStreamEvent>(
+    response,
+    (event) => {
+      onEvent?.(event)
+      if (event.type === 'complete') {
+        complete = event as TurnResponse
+      } else if (event.type === 'error') {
+        streamError = new ApiError(
+          event.message || 'Turn failed.',
+          event.status || 502,
+          event.payload ?? event,
+        )
+      }
+    },
+    'Turn stream was empty',
+  )
+  if (streamError) throw streamError
+  if (!complete) {
+    throw new ApiError('Turn stream ended without a result.', 502, null)
+  }
+  return complete
 }
 
 export { CSRF_COOKIE }

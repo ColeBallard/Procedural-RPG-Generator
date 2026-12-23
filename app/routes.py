@@ -828,9 +828,11 @@ def get_world(seed_id: int):
                     'id': cst.id,
                     'name': cst.status.name if cst.status else 'Unknown Status',
                     'description': _status_description(cst),
+                    'active': bool(cst.active),
                 }
                 for cst in db_session.query(CharacterStatus)
-                .filter(CharacterStatus.character_id == main_character.id)
+                .filter(CharacterStatus.character_id == main_character.id,
+                        CharacterStatus.active.is_(True))
                 .all()
             ]
 
@@ -1405,8 +1407,8 @@ def _resolve_check(db_session, seed_id, character, ruling, *,
             turn=current_turn, speaker='Arbiter',
             meta={
                 'requires_check': bool(ruling.requires_check),
-                'ability': ruling.ability,
-                'dc': int(ruling.dc),
+                'ability': ruling.ability or 'strength',
+                'dc': int(ruling.dc) if ruling.dc is not None else 10,
                 'proficient': bool(ruling.proficient),
                 'advantage': bool(ruling.advantage),
                 'disadvantage': bool(ruling.disadvantage),
@@ -1424,7 +1426,8 @@ def _resolve_check(db_session, seed_id, character, ruling, *,
         return None, entries
 
     result = dice_service.perform_check(
-        character, ruling.ability, ruling.dc,
+        character, ruling.ability or 'strength',
+        ruling.dc if ruling.dc is not None else 10,
         proficient=ruling.proficient,
         advantage=ruling.advantage, disadvantage=ruling.disadvantage,
         description=reason,
@@ -1487,25 +1490,24 @@ def _format_arbiter_outcome(ruling, check_result):
     return ' | '.join(bits) + '\n' + verdict
 
 
-@login_required
-@grok_api_key_required
-@limit("60 per minute")
-def submit_turn(seed_id: int):
-    """Accept a player action, persist it, and return the turn's transcript.
+def _emit_turn_progress(progress, message):
+    if progress is None:
+        return
+    try:
+        progress(message)
+    except Exception:
+        pass
 
-    Persists the player's input as a ``player_input`` entry, asks the LLM
-    for a structured continuation (narration prose, per-character dialogue
-    lines, and any newly introduced characters), persists each piece as a
-    separate transcript entry attributed to the right speaker, and returns
-    the full ordered batch of new entries alongside a fresh suggestion list.
+
+def _execute_turn(seed_id, action, seed_data='', *, gpt_service=None,
+                  elevenlabs_api_key=None, progress=None):
+    """Run one free-form turn and return ``(payload, status_code)``.
+
+    Shared by the JSON ``POST /api/seed/<id>/turn`` endpoint and the SSE
+    ``POST /api/seed/<id>/turn/stream`` endpoint. ``progress`` is an
+    optional callback invoked with short stage messages so a streaming
+    caller can keep Heroku's idle timeout from firing.
     """
-    data = request.get_json(silent=True) or {}
-    action = (data.get('action') or '').strip()
-    seed_data = data.get('seed_data') or ''
-
-    if not action:
-        return jsonify({'success': False, 'message': 'Action is required.'}, 400)
-
     Session = current_app.config['SESSION_FACTORY']
     session_factory = Session
     db_session = Session()
@@ -1513,18 +1515,18 @@ def submit_turn(seed_id: int):
     try:
         seed = _seed_owned_by_caller(db_session, seed_id)
         if not seed:
-            return jsonify({'success': False, 'message': 'Seed not found.'}, 404)
+            return {'success': False, 'message': 'Seed not found.'}, 404
 
         # If a scenario is in flight, the free-form turn loop is gated --
         # the player must drive it to a resolution (or abort it) through
         # the scenario routes before the narrator picks up the story.
         active = _scenarios.active_scenario_for(db_session, seed_id)
         if active is not None:
-            return jsonify({
+            return {
                 'success': False,
                 'message': 'A scenario is in progress; resolve it first.',
                 'scenario': _scenarios.scenario_view(db_session, active),
-            }, 409)
+            }, 409
 
         turn = seed.current_turn or 1
 
@@ -1538,14 +1540,15 @@ def submit_turn(seed_id: int):
 
         context = _build_turn_context(db_session, seed_id)
         if context is None:
-            return jsonify({
+            return {
                 'success': False,
                 'message': 'World is not ready yet; finish world building first.'
-            }, 409)
+            }, 409
         context['seed_data'] = seed_data
         context['player_action'] = action
 
-        gpt_service = _make_gpt_service()
+        if gpt_service is None:
+            gpt_service = _make_gpt_service()
 
         # Phase 3: Arbiter adjudication runs FIRST. The Arbiter picks an
         # ability + DC + time cost, the substrate rolls the dice
@@ -1553,6 +1556,7 @@ def submit_turn(seed_id: int):
         # so the prose always matches the mechanical result. Both the
         # Arbiter ruling line and the dice roll land in the transcript ahead
         # of the narration so the player sees them in the order they happened.
+        _emit_turn_progress(progress, 'The Arbiter is weighing your action…')
         ruling, ruling_err = _arbiter_adjudicate(gpt_service, context)
         if ruling_err:
             current_app.logger.warning(
@@ -1565,12 +1569,15 @@ def submit_turn(seed_id: int):
                     Character.main_character == True)  # noqa: E712
             .first()
         )
+        if ruling.requires_check:
+            _emit_turn_progress(progress, 'Rolling the dice…')
         check_result, arbiter_entries = _resolve_check(
             db_session, seed_id, main_character, ruling,
             session_factory=session_factory, current_turn=turn,
         )
         context['arbiter_outcome'] = _format_arbiter_outcome(ruling, check_result)
 
+        _emit_turn_progress(progress, 'The narrator continues the tale…')
         narration_prompt = WORLD_BUILDING['CONTINUE_NARRATIVE'].format(**context)
         try:
             turn_payload = gpt_service.get_structured(
@@ -1578,10 +1585,10 @@ def submit_turn(seed_id: int):
                 max_attempts=2, temperature=1.0,
             )
         except Exception as e:
-            return jsonify({'success': False, 'message': f'Narration failed: {e}'}, 502)
+            return {'success': False, 'message': f'Narration failed: {e}'}, 502
         if turn_payload is None:
-            return jsonify({'success': False,
-                            'message': 'Narration failed: invalid LLM payload.'}, 502)
+            return {'success': False,
+                    'message': 'Narration failed: invalid LLM payload.'}, 502
 
         narration = (turn_payload.narration or '').strip()
         # Arbiter ruling + dice entries come first so they precede the
@@ -1593,7 +1600,8 @@ def submit_turn(seed_id: int):
         # ``name_service`` lets the dynamic-character path draw names from
         # the seed's NameLibrary subset, mirroring world-build behavior so
         # mid-game NPCs share the same naming aesthetic as their peers.
-        elevenlabs_api_key = _elevenlabs_key_if_enabled()
+        if elevenlabs_api_key is None:
+            elevenlabs_api_key = _elevenlabs_key_if_enabled()
         current_dt = seed.current_date_time
         name_service = NameService(db_session)
         created_characters = []
@@ -1706,6 +1714,9 @@ def submit_turn(seed_id: int):
         try:
             sim_context = _build_turn_context(db_session, seed_id) or context
             sim_context['seed_data'] = seed_data
+            if world_simulation.should_simulate(
+                    db_session.query(Seed).filter(Seed.id == seed_id).first()):
+                _emit_turn_progress(progress, 'Listening for news from afar…')
             _, sim_entries = world_simulation.maybe_simulate(
                 db_session, seed_id, gpt_service,
                 context=sim_context, session_factory=session_factory,
@@ -1722,7 +1733,7 @@ def submit_turn(seed_id: int):
         # just gets the trigger as a hint to retry / pick differently.
         scenario_view = None
         trigger = getattr(turn_payload, 'scenario_trigger', None)
-        if trigger is not None:
+        if trigger is not None and (getattr(trigger, 'kind', None) or '').strip():
             handler = _scenarios.get_handler(trigger.kind)
             if handler is not None:
                 try:
@@ -1746,6 +1757,7 @@ def submit_turn(seed_id: int):
         # action prompt.
         suggestions = []
         if scenario_view is None:
+            _emit_turn_progress(progress, 'Gathering suggested actions…')
             refreshed_context = _build_turn_context(db_session, seed_id) or context
             refreshed_context['seed_data'] = seed_data
             suggestions = _generate_suggestions(gpt_service, refreshed_context)
@@ -1757,7 +1769,7 @@ def submit_turn(seed_id: int):
              if e['kind'] == transcript_service.KIND_NARRATION),
             None,
         )
-        return jsonify({
+        return {
             'success': True,
             'narration': narration,
             'narration_id': narration_id,
@@ -1770,13 +1782,135 @@ def submit_turn(seed_id: int):
             'turn': seed.current_turn,
             'clock': time_service.serialize_clock(seed),
             'scenario': scenario_view,
-        }, 200)
+        }, 200
     except Exception:
         db_session.rollback()
         current_app.logger.exception('submit_turn failed for seed_id=%s', seed_id)
-        return jsonify({'success': False, 'message': 'Turn failed; please retry.'}, 500)
+        return {'success': False, 'message': 'Turn failed; please retry.'}, 500
     finally:
         db_session.close()
+
+
+def _parse_turn_request():
+    data = request.get_json(silent=True) or {}
+    action = (data.get('action') or '').strip()
+    seed_data = data.get('seed_data') or ''
+    return action, seed_data
+
+
+@login_required
+@grok_api_key_required
+@limit("60 per minute")
+def submit_turn(seed_id: int):
+    """Accept a player action, persist it, and return the turn's transcript.
+
+    Persists the player's input as a ``player_input`` entry, asks the LLM
+    for a structured continuation (narration prose, per-character dialogue
+    lines, and any newly introduced characters), persists each piece as a
+    separate transcript entry attributed to the right speaker, and returns
+    the full ordered batch of new entries alongside a fresh suggestion list.
+    """
+    action, seed_data = _parse_turn_request()
+    if not action:
+        return jsonify({'success': False, 'message': 'Action is required.'}, 400)
+    payload, status = _execute_turn(seed_id, action, seed_data)
+    return jsonify(payload, status)
+
+
+@login_required
+@grok_api_key_required
+@limit("60 per minute")
+def submit_turn_stream(seed_id: int):
+    """Stream a turn as SSE so Heroku's 30s router timeout is not tripped.
+
+    Emits ``progress`` / ``keepalive`` events while the Arbiter, narrator,
+    optional world-sim, and suggestion calls run, then a terminal
+    ``complete`` event carrying the same payload as ``POST .../turn``.
+    Failures after the stream has started arrive as ``error`` events.
+    Pre-stream validation (empty action) still returns JSON 400.
+    """
+    action, seed_data = _parse_turn_request()
+    if not action:
+        return jsonify({'success': False, 'message': 'Action is required.'}, 400)
+
+    app = current_app._get_current_object()
+    gpt_service = _make_gpt_service()
+    elevenlabs_api_key = _elevenlabs_key_if_enabled()
+    from app.webctx import SessionDict, bind_session, get_bound_session
+    bound = get_bound_session()
+    captured_session = SessionDict(dict(bound) if bound is not None else {},
+                                   permanent=bool(getattr(bound, 'permanent', False)))
+
+    session_id = str(uuid.uuid4())
+    progress_queues[session_id] = queue.Queue()
+    q = progress_queues[session_id]
+
+    def run_turn():
+        with app.app_context():
+            with bind_session(captured_session):
+                try:
+                    def progress(msg):
+                        q.put({'type': 'progress', 'message': msg})
+
+                    payload, status = _execute_turn(
+                        seed_id, action, seed_data,
+                        gpt_service=gpt_service,
+                        elevenlabs_api_key=elevenlabs_api_key,
+                        progress=progress,
+                    )
+                    if status >= 400 or not payload.get('success'):
+                        q.put({
+                            'type': 'error',
+                            'message': payload.get('message') or 'Turn failed; please retry.',
+                            'status': status,
+                            'payload': payload,
+                        })
+                    else:
+                        complete = dict(payload)
+                        complete['type'] = 'complete'
+                        q.put(complete)
+                except Exception:
+                    current_app.logger.exception(
+                        'submit_turn_stream failed for seed_id=%s', seed_id)
+                    q.put({'type': 'error',
+                           'message': 'Turn failed; please retry.'})
+                finally:
+                    q.put(None)
+
+    def generate():
+        try:
+            yield (
+                'data: '
+                + json.dumps({
+                    'type': 'progress',
+                    'message': 'The Arbiter is weighing your action…',
+                })
+                + '\n\n'
+            )
+            threading.Thread(target=run_turn, daemon=True).start()
+            keepalive_s = float(
+                current_app.config.get('TURN_STREAM_KEEPALIVE_SECONDS', 10)
+            )
+            while True:
+                try:
+                    item = q.get(timeout=keepalive_s)
+                except queue.Empty:
+                    yield 'data: ' + json.dumps({'type': 'keepalive'}) + '\n\n'
+                    continue
+                if item is None:
+                    break
+                yield f"data: {json.dumps(item, default=str)}\n\n"
+        finally:
+            progress_queues.pop(session_id, None)
+
+    return StreamingResponse(
+        generate(),
+        media_type='text/event-stream',
+        headers={
+            'Cache-Control': 'no-cache',
+            'X-Accel-Buffering': 'no',
+        },
+    )
 
 
 @login_required
@@ -2166,12 +2300,9 @@ def _skill_description(cs):
 
 
 def _status_description(cst):
-    parts = []
     if cst.status and cst.status.description:
-        parts.append(cst.status.description)
-    if cst.active is not None:
-        parts.append(f"Active: {bool(cst.active)}")
-    return ' — '.join(parts) if parts else ''
+        return cst.status.description
+    return ''
 
 
 def _relationship_description(rel):

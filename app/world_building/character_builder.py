@@ -169,7 +169,7 @@ class CharacterBuilder:
                 self.session.flush()
                 self.session.add(CharacterStatus(
                     seed_id=self.seed_id, character_id=new_character.id,
-                    status_id=new_status.id, active=False,
+                    status_id=new_status.id, active=True,
                     end_date_time=datetime.now(), created_at=datetime.now(),
                     updated_at=datetime.now(),
                 ))

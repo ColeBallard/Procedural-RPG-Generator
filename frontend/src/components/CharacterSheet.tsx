@@ -16,6 +16,7 @@ export function CharacterSheet({ character, stats, skills, statuses, relationshi
   }
   const hp = character.current_health ?? 0
   const maxHp = character.max_health || 1
+  const activeStatuses = statuses.filter((status) => status.active !== false)
   const abilityStats = stats.filter((stat) =>
     ['strength', 'speed', 'agility', 'intelligence', 'wisdom', 'charisma'].includes(stat.id),
   )
@@ -59,12 +60,12 @@ export function CharacterSheet({ character, stats, skills, statuses, relationshi
       </div>
       <div>
         <SectionTitle>Statuses</SectionTitle>
-        {statuses.length ? statuses.map((status) => (
+        {activeStatuses.length ? activeStatuses.map((status) => (
           <div key={status.id} className="mb-2 rounded-xl border border-line/60 bg-white/3 p-2.5">
             <strong>{status.name}</strong>
             <div className="text-sm text-muted">{status.description}</div>
           </div>
-        )) : <p className="text-sm text-muted">No statuses.</p>}
+        )) : <p className="text-sm text-muted">No active statuses.</p>}
       </div>
       <div>
         <SectionTitle>Relationships</SectionTitle>

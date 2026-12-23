@@ -13,7 +13,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import List, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 def _parse_datetime(value):
@@ -188,14 +188,40 @@ class NamingThemeSelectionOut(BaseModel):
     reasoning: Optional[str] = None
 
 
+def _none_to_empty_str(value):
+    if value is None:
+        return ""
+    return value
+
+
+def _none_to_false(value):
+    if value is None:
+        return False
+    return value
+
+
+def _coerce_optional_int(value):
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 class TurnDialogueLineOut(BaseModel):
     """A single line of spoken dialogue produced during a turn.
 
     ``speaker`` is matched against ``Character.name`` (case-insensitive) at
     persistence time so the TTS layer can pick the right voice.
     """
-    speaker: str
-    text: str
+    speaker: str = ""
+    text: str = ""
+
+    @field_validator("speaker", "text", mode="before")
+    @classmethod
+    def _empty_if_none(cls, v):
+        return _none_to_empty_str(v)
 
 
 class TurnNewCharacterOut(_CharacterCoreMixin):
@@ -205,7 +231,13 @@ class TurnNewCharacterOut(_CharacterCoreMixin):
     the world-building schemas. ``description`` is a short free-text hint
     forwarded to the ElevenLabs voice search at creation time.
     """
+    name: str = ""
     description: str = ""
+
+    @field_validator("name", "description", mode="before")
+    @classmethod
+    def _empty_if_none(cls, v):
+        return _none_to_empty_str(v)
 
 
 class ActionAdjudicationOut(BaseModel):
@@ -218,18 +250,56 @@ class ActionAdjudicationOut(BaseModel):
     the substrate rolls a check via ``app.services.dice_service`` against
     ``dc`` using ``ability`` and applies the verdict to the next prompt.
 
+    ``ability`` and ``dc`` are optional because models (notably
+    ``grok-4-fast``) often emit JSON ``null`` for those fields on
+    auto-success rulings. Consumers must treat ``None`` as "no check
+    details supplied" and fall back to safe defaults when a roll is
+    actually required.
+
     Fields are deliberately small / typed so the LLM has the smallest
     possible JSON to produce; the wider narrative is left to the
     follow-up CONTINUE_NARRATIVE call.
     """
     requires_check: bool = False
-    ability: str = "strength"
-    dc: int = 10
+    ability: Optional[str] = None
+    dc: Optional[int] = None
     proficient: bool = False
     advantage: bool = False
     disadvantage: bool = False
     time_cost_minutes: int = 5
     reason: str = ""
+
+    @field_validator("requires_check", "proficient", "advantage", "disadvantage",
+                     mode="before")
+    @classmethod
+    def _bool_if_none(cls, v):
+        return _none_to_false(v)
+
+    @field_validator("ability", mode="before")
+    @classmethod
+    def _ability_optional(cls, v):
+        if v is None:
+            return None
+        if isinstance(v, str):
+            cleaned = v.strip()
+            return cleaned or None
+        return str(v)
+
+    @field_validator("dc", mode="before")
+    @classmethod
+    def _dc_optional(cls, v):
+        return _coerce_optional_int(v)
+
+    @field_validator("time_cost_minutes", mode="before")
+    @classmethod
+    def _time_cost(cls, v):
+        coerced = _coerce_optional_int(v)
+        return 5 if coerced is None else coerced
+
+    @field_validator("reason", mode="before")
+    @classmethod
+    def _reason(cls, v):
+        return _none_to_empty_str(v)
 
 
 class ScenarioTriggerOut(BaseModel):
@@ -242,9 +312,21 @@ class ScenarioTriggerOut(BaseModel):
     that should be enrolled with non-player roles. ``reason`` is a one-line
     human hint shown in the scenario summary.
     """
-    kind: str
+    kind: str = ""
     participants: List[str] = Field(default_factory=list)
     reason: str = ""
+
+    @field_validator("kind", "reason", mode="before")
+    @classmethod
+    def _empty_if_none(cls, v):
+        return _none_to_empty_str(v)
+
+    @field_validator("participants", mode="before")
+    @classmethod
+    def _participants(cls, v):
+        if v is None:
+            return []
+        return v
 
 
 class TurnResponseOut(BaseModel):
@@ -267,6 +349,30 @@ class TurnResponseOut(BaseModel):
     scenario_trigger: Optional[ScenarioTriggerOut] = None
     time_cost_minutes: Optional[int] = None
 
+    @field_validator("narration", mode="before")
+    @classmethod
+    def _narration(cls, v):
+        return _none_to_empty_str(v)
+
+    @field_validator("dialogue", "new_characters", mode="before")
+    @classmethod
+    def _list_or_empty(cls, v):
+        if v is None:
+            return []
+        return v
+
+    @field_validator("scenario_trigger", mode="before")
+    @classmethod
+    def _trigger(cls, v):
+        if v is None or v == "" or v == {}:
+            return None
+        return v
+
+    @field_validator("time_cost_minutes", mode="before")
+    @classmethod
+    def _time_cost(cls, v):
+        return _coerce_optional_int(v)
+
 
 class BackgroundEventOut(BaseModel):
     """A single off-screen world event drafted by the autonomous simulator.
@@ -276,14 +382,63 @@ class BackgroundEventOut(BaseModel):
     that don't match are dropped on persist. ``participant_names`` is an
     optional list of existing NPC names involved as actors / victims;
     entries that don't match are also dropped silently.
+
+    ``name`` is optional because some models omit it and emit
+    ``location_name`` / ``description`` instead. When it is missing a
+    short title is derived so persistence still has a usable label.
     """
-    name: str
+    name: Optional[str] = None
     description: str = ""
     type: str = "incident"
     location_name: str = ""
     participant_names: List[str] = Field(default_factory=list)
 
+    @field_validator("name", mode="before")
+    @classmethod
+    def _name_optional(cls, v):
+        if v is None:
+            return None
+        if isinstance(v, str):
+            cleaned = v.strip()
+            return cleaned or None
+        return str(v)
+
+    @field_validator("description", "type", "location_name", mode="before")
+    @classmethod
+    def _empty_if_none(cls, v):
+        return _none_to_empty_str(v)
+
+    @field_validator("participant_names", mode="before")
+    @classmethod
+    def _participants(cls, v):
+        if v is None:
+            return []
+        return v
+
+    @model_validator(mode="after")
+    def _ensure_name(self):
+        if (self.name or "").strip():
+            self.name = self.name.strip()
+            return self
+        loc = (self.location_name or "").strip()
+        desc = (self.description or "").strip()
+        if loc:
+            self.name = f"News from {loc}"[:64]
+        elif desc:
+            title = desc.split(".")[0].strip() or desc
+            self.name = title[:64]
+        else:
+            self.name = "World event"
+        return self
+
 
 class BackgroundEventsOut(BaseModel):
     """Container for the per-tick autonomous-events payload."""
     events: List[BackgroundEventOut] = Field(default_factory=list)
+
+    @field_validator("events", mode="before")
+    @classmethod
+    def _events(cls, v):
+        if v is None:
+            return []
+        return v

@@ -71,9 +71,11 @@ def maybe_simulate(db_session, seed_id, gpt_service, *, context,
 
     try:
         prompt = BACKGROUND_EVENTS.format(**context)
+        # One attempt is enough: a failed background tick is non-fatal and
+        # retrying a slow model can stall the player's turn on Heroku.
         payload = gpt_service.get_structured(
             prompt, BackgroundEventsOut,
-            max_attempts=2, temperature=0.9,
+            max_attempts=1, temperature=0.9,
         )
     except Exception as e:
         log.warning("world_simulation: LLM call failed on seed %s: %s", seed_id, e)

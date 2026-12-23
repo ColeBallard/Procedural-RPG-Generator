@@ -26,7 +26,7 @@ from __future__ import annotations
 import datetime
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.orm import (
     Character, CharacterItem, CharacterRelationship, Item,
@@ -48,6 +48,26 @@ class TradeHaggleOut(BaseModel):
     accept: bool = False
     price_adjustment: int = 0
     reply: str = ''
+
+    @field_validator('accept', mode='before')
+    @classmethod
+    def _accept(cls, v):
+        return False if v is None else v
+
+    @field_validator('price_adjustment', mode='before')
+    @classmethod
+    def _price(cls, v):
+        if v is None or v == '':
+            return 0
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            return 0
+
+    @field_validator('reply', mode='before')
+    @classmethod
+    def _reply(cls, v):
+        return '' if v is None else v
 
 
 class TradeHandler(ScenarioHandler):

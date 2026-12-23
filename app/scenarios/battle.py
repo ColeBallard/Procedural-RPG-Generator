@@ -35,7 +35,7 @@ from __future__ import annotations
 import random
 from typing import List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.orm import Character, CharacterItem
 from app.prompt_templates import SCENARIO_PROMPTS
@@ -80,6 +80,45 @@ class BattleAdjudicationOut(BaseModel):
     damage_bonus: int = 0
     flavour: str = ''
     miss_flavour: str = ''
+
+    @field_validator('ability', mode='before')
+    @classmethod
+    def _ability(cls, v):
+        if v is None:
+            return 'strength'
+        if isinstance(v, str):
+            return v.strip() or 'strength'
+        return str(v)
+
+    @field_validator('dc', mode='before')
+    @classmethod
+    def _dc(cls, v):
+        if v is None or v == '':
+            return 12
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            return 12
+
+    @field_validator('proficient', 'advantage', 'disadvantage', mode='before')
+    @classmethod
+    def _bools(cls, v):
+        return False if v is None else v
+
+    @field_validator('damage_bonus', mode='before')
+    @classmethod
+    def _damage(cls, v):
+        if v is None or v == '':
+            return 0
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            return 0
+
+    @field_validator('flavour', 'miss_flavour', mode='before')
+    @classmethod
+    def _flavour(cls, v):
+        return '' if v is None else v
 
 
 class BattleHandler(ScenarioHandler):

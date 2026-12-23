@@ -35,6 +35,7 @@ def test_openapi_docs_are_exposed(session_factory):
     assert '/auth/signup' in paths
     assert '/create_seed' in paths
     assert '/api/seed/{seed_id}/turn' in paths
+    assert '/api/seed/{seed_id}/turn/stream' in paths
 
 
 def test_sqlite_fallback_when_db_env_missing(monkeypatch, tmp_path):
