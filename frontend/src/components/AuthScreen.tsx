@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { motion } from 'motion/react'
 import { Tabs } from 'radix-ui'
-import { Dices, KeyRound, ScrollText, Shield, Sparkles, UserPlus } from 'lucide-react'
+import { KeyRound, UserPlus } from 'lucide-react'
 import { Button } from './ui/Button'
 import { Field, TextInput } from './ui/Field'
 import { Banner } from './ui/Banner'
@@ -26,12 +26,6 @@ function GoogleIcon() {
   )
 }
 
-const FEATURES = [
-  { icon: ScrollText, title: 'Living chronicle', copy: 'Narration, dialogue, and the Arbiter’s rulings land in a readable campaign log.' },
-  { icon: Dices, title: 'Dice and checks', copy: 'Ability checks resolve with a D&D-flavoured engine before the scene continues.' },
-  { icon: Shield, title: 'Your table, your keys', copy: 'Bring OpenRouter, a local model, or another OpenAI-compatible provider.' },
-]
-
 export function AuthScreen({ error, googleEnabled, onLogin, onSignup }: Props) {
   const [mode, setMode] = useState<'signin' | 'signup'>('signin')
   const [username, setUsername] = useState('')
@@ -52,35 +46,18 @@ export function AuthScreen({ error, googleEnabled, onLogin, onSignup }: Props) {
   }
 
   return (
-    <div className="mx-auto grid w-[min(1120px,calc(100%-1.5rem))] flex-1 items-start gap-8 py-6 sm:items-center sm:py-8 lg:grid-cols-[1.1fr_0.9fr] lg:py-12">
-      <motion.section variants={fadeUp} initial="hidden" animate="show" className="hidden lg:block">
-        <p className="mb-3 inline-flex items-center gap-2 rounded-full border border-line bg-white/4 px-3 py-1 text-xs tracking-[0.18em] text-gold uppercase">
-          <Sparkles className="size-3.5" /> Tabletop companion
-        </p>
-        <h2 className="font-display text-4xl leading-tight tracking-wide text-gold-bright xl:text-5xl">
-          Sit down. The world is already turning.
+    <div className="mx-auto flex w-[min(440px,calc(100%-1.5rem))] flex-1 flex-col items-center justify-center py-10 sm:py-14">
+      <motion.div variants={fadeUp} initial="hidden" animate="show" className="mb-8 text-center">
+        <h2 className="font-display text-3xl tracking-[0.12em] text-gold-bright uppercase sm:text-4xl">
+          The table awaits
         </h2>
-        <p className="mt-4 max-w-xl font-prose text-lg leading-relaxed text-parchment">
-          Generate a hero, assemble a realm, and play turn by turn. The chronicle keeps the map, the folk, and the consequences.
-        </p>
-        <div className="mt-8 grid gap-3">
-          {FEATURES.map((feature) => (
-            <div key={feature.title} className="flex gap-3 rounded-2xl border border-line/70 bg-white/3 p-4">
-              <feature.icon className="mt-0.5 size-5 shrink-0 text-gold" />
-              <div>
-                <strong className="font-display text-sm tracking-wide text-gold-bright">{feature.title}</strong>
-                <p className="mt-1 text-sm text-muted">{feature.copy}</p>
-              </div>
-            </div>
-          ))}
-        </div>
-      </motion.section>
+        <p className="mt-3 text-sm tracking-wide text-muted">A tabletop chronicle.</p>
+      </motion.div>
 
-      <motion.div variants={fadeUp} initial="hidden" animate="show" transition={{ delay: 0.06 }}>
-        <Panel className="mx-auto w-full max-w-md p-6 sm:p-8">
-          <p className="text-sm text-muted lg:hidden">A tabletop chronicle, generated as you play.</p>
+      <motion.div variants={fadeUp} initial="hidden" animate="show" transition={{ delay: 0.06 }} className="w-full">
+        <Panel className="w-full p-6 sm:p-8">
           <Tabs.Root value={mode} onValueChange={(value) => setMode(value as 'signin' | 'signup')}>
-            <Tabs.List className="mt-3 mb-5 grid grid-cols-2 rounded-full border border-line bg-ink p-1">
+            <Tabs.List className="mb-5 grid grid-cols-2 rounded-full border border-line bg-ink p-1">
               <Tabs.Trigger
                 value="signin"
                 className="inline-flex items-center justify-center gap-2 rounded-full px-3 py-2 text-sm text-muted data-[state=active]:bg-gold data-[state=active]:text-[#1a1208]"
@@ -95,24 +72,20 @@ export function AuthScreen({ error, googleEnabled, onLogin, onSignup }: Props) {
               </Tabs.Trigger>
             </Tabs.List>
 
-            <h2 className="font-display text-2xl tracking-wide text-gold-bright">
-              {mode === 'signin' ? 'Enter the chronicle' : 'Swear a new name'}
-            </h2>
-
             {googleEnabled && (
               <>
                 <a
-                  className="mt-4 flex w-full items-center justify-center gap-2.5 rounded-full border border-line bg-[#f7f3ea] px-4 py-2.5 font-semibold text-[#1a1208] no-underline hover:brightness-95"
+                  className="flex w-full items-center justify-center gap-2.5 rounded-full border border-line bg-[#f7f3ea] px-4 py-2.5 font-semibold text-[#1a1208] no-underline hover:brightness-95"
                   href="/auth/google/login"
                 >
                   <GoogleIcon />
                   Continue with Google
                 </a>
-                <p className="my-4 text-center text-sm text-muted">or use a local account</p>
+                <p className="my-4 text-center text-sm text-muted">or</p>
               </>
             )}
 
-            <form onSubmit={submit} className={googleEnabled ? '' : 'mt-4'}>
+            <form onSubmit={submit}>
               <Field label="Username" htmlFor="username">
                 <TextInput id="username" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" required />
               </Field>
@@ -139,7 +112,7 @@ export function AuthScreen({ error, googleEnabled, onLogin, onSignup }: Props) {
               )}
               {error && <Banner tone="error">{error}</Banner>}
               <Button variant="gold" type="submit" disabled={busy} className="mt-1 w-full">
-                {mode === 'signin' ? 'Enter the chronicle' : 'Create account'}
+                {mode === 'signin' ? 'Sign in' : 'Create account'}
               </Button>
             </form>
           </Tabs.Root>

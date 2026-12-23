@@ -79,7 +79,6 @@ export default function App() {
                 <span className="sm:hidden">RPG Chronicle</span>
                 <span className="hidden sm:inline">Procedural RPG Generator</span>
               </h1>
-              <p className="hidden text-xs text-muted sm:block">A tabletop chronicle, generated as you play</p>
             </div>
           </div>
           {auth.username && (
