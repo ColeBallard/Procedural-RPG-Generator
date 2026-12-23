@@ -1,4 +1,6 @@
+import { Coins, Heart, Sparkles, Swords, UserRound } from 'lucide-react'
 import type { MainCharacter, NamedEntity, SkillInfo, StatInfo, StatusInfo } from '../api/types'
+import { SectionTitle } from './ui/Panel'
 
 interface Props {
   character: MainCharacter | null
@@ -10,46 +12,68 @@ interface Props {
 
 export function CharacterSheet({ character, stats, skills, statuses, relationships }: Props) {
   if (!character) {
-    return <p className="muted">No character loaded.</p>
+    return <p className="text-sm text-muted">No character loaded.</p>
   }
   const hp = character.current_health ?? 0
   const maxHp = character.max_health || 1
+  const abilityStats = stats.filter((stat) =>
+    ['strength', 'speed', 'agility', 'intelligence', 'wisdom', 'charisma'].includes(stat.id),
+  )
   return (
-    <div className="stack">
-      <div>
-        <strong>{character.name}</strong>
-        <div className="muted">{character.race || 'Unknown race'} · Level {character.level ?? 1}</div>
+    <div className="flex flex-col gap-3">
+      <div className="rounded-xl border border-line bg-ink/70 p-3">
+        <div className="flex items-start gap-2">
+          <UserRound className="mt-0.5 size-5 text-gold" />
+          <div>
+            <strong className="font-display tracking-wide text-gold-bright">{character.name}</strong>
+            <div className="text-sm text-muted">{character.race || 'Unknown race'} · Level {character.level ?? 1}</div>
+          </div>
+        </div>
+        <div className="mt-3">
+          <div className="mb-1 flex items-center gap-1.5 text-sm text-muted">
+            <Heart className="size-3.5 text-danger" /> Health {hp}/{character.max_health ?? '?'}
+          </div>
+          <div className="hp-bar"><span style={{ width: `${Math.max(0, Math.min(100, (hp / maxHp) * 100))}%` }} /></div>
+        </div>
+        <div className="mt-2 flex flex-wrap gap-3 text-sm text-muted">
+          <span className="inline-flex items-center gap-1"><Coins className="size-3.5 text-gold" /> {character.current_currency ?? 0}</span>
+          <span className="inline-flex items-center gap-1"><Sparkles className="size-3.5 text-gold" /> {character.exp_points ?? 0} XP</span>
+        </div>
       </div>
-      <div>
-        <div className="muted">Health {hp}/{character.max_health ?? '?'}</div>
-        <div className="hp-bar"><span style={{ width: `${Math.max(0, Math.min(100, (hp / maxHp) * 100))}%` }} /></div>
-      </div>
-      <div className="muted">Coin {character.current_currency ?? 0} · XP {character.exp_points ?? 0}</div>
-      <div className="stat-grid">
-        {stats.map((stat) => (
-          <div className="stat" key={stat.id}>
-            <span className="muted">{stat.name}</span>
-            <b>{stat.description}</b>
+      <div className="grid grid-cols-2 gap-2">
+        {abilityStats.map((stat) => (
+          <div className="min-w-0 rounded-xl border border-line/70 bg-ink/80 p-2 text-center" key={stat.id}>
+            <span className="block truncate text-xs tracking-wide text-muted uppercase">{stat.name}</span>
+            <b className="block break-words text-gold-bright">{stat.description}</b>
           </div>
         ))}
       </div>
       <div>
-        <h3>Skills</h3>
+        <SectionTitle className="inline-flex items-center gap-2"><Swords className="size-3.5" /> Skills</SectionTitle>
         {skills.length ? skills.map((skill) => (
-          <div key={skill.id}><strong>{skill.name}</strong><div className="muted">{skill.description}</div></div>
-        )) : <p className="muted">No skills yet.</p>}
+          <div key={skill.id} className="mb-2 rounded-xl border border-line/60 bg-white/3 p-2.5">
+            <strong>{skill.name}</strong>
+            <div className="text-sm text-muted">{skill.description}</div>
+          </div>
+        )) : <p className="text-sm text-muted">No skills yet.</p>}
       </div>
       <div>
-        <h3>Statuses</h3>
+        <SectionTitle>Statuses</SectionTitle>
         {statuses.length ? statuses.map((status) => (
-          <div key={status.id}><strong>{status.name}</strong><div className="muted">{status.description}</div></div>
-        )) : <p className="muted">No statuses.</p>}
+          <div key={status.id} className="mb-2 rounded-xl border border-line/60 bg-white/3 p-2.5">
+            <strong>{status.name}</strong>
+            <div className="text-sm text-muted">{status.description}</div>
+          </div>
+        )) : <p className="text-sm text-muted">No statuses.</p>}
       </div>
       <div>
-        <h3>Relationships</h3>
+        <SectionTitle>Relationships</SectionTitle>
         {relationships.length ? relationships.map((rel) => (
-          <div key={rel.id}><strong>{rel.name}</strong><div className="muted">{rel.description}</div></div>
-        )) : <p className="muted">No relationships yet.</p>}
+          <div key={rel.id} className="mb-2 rounded-xl border border-line/60 bg-white/3 p-2.5">
+            <strong>{rel.name}</strong>
+            <div className="text-sm text-muted">{rel.description}</div>
+          </div>
+        )) : <p className="text-sm text-muted">No relationships yet.</p>}
       </div>
     </div>
   )

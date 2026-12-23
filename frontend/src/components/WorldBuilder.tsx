@@ -1,7 +1,13 @@
 import { useState } from 'react'
+import { Tabs } from 'radix-ui'
+import { ArrowLeft, Dices, ImagePlus, Sparkles, Wand2 } from 'lucide-react'
 import { api } from '../api/endpoints'
 import { ApiError } from '../api/client'
 import type { SeedData } from '../api/types'
+import { Button } from './ui/Button'
+import { Banner } from './ui/Banner'
+import { Field, TextArea, TextInput, TextSelect } from './ui/Field'
+import { PageFrame, Panel } from './ui/Panel'
 
 interface Props {
   onCancel: () => void
@@ -59,82 +65,101 @@ export function WorldBuilder({ onCancel, onStarted }: Props) {
   }
 
   return (
-    <div className="panel-page">
-      <div className="sheet" style={{ padding: '1.4rem' }}>
-        <h2>New Adventure</h2>
-        <div className="chip-row" style={{ marginBottom: '1rem' }}>
-          <button className={`tab ${tab === 'basic' ? 'active' : ''}`} onClick={() => setTab('basic')}>Basic</button>
-          <button className={`tab ${tab === 'freeform' ? 'active' : ''}`} onClick={() => setTab('freeform')}>Freeform</button>
-          <button className={`tab ${tab === 'stereotype' ? 'active' : ''}`} onClick={() => setTab('stereotype')}>Portrait</button>
-        </div>
+    <PageFrame>
+      <Panel className="p-5 sm:p-7">
+        <h2 className="font-display text-3xl tracking-wide text-gold-bright">New Adventure</h2>
+        <p className="mt-1 mb-4 text-sm text-muted">Choose a path, then let the world assemble itself.</p>
 
-        {tab === 'basic' && (
-          <>
-            <div className="field">
-              <label htmlFor="hero-name">Character name</label>
-              <div className="composer-row">
-                <input id="hero-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Optional" />
-                <button className="ghost-btn" type="button" onClick={() => setName(NAMES[Math.floor(Math.random() * NAMES.length)])}>Random</button>
+        <Tabs.Root value={tab} onValueChange={(value) => setTab(value as typeof tab)}>
+          <Tabs.List className="mb-5 flex flex-wrap gap-2">
+            <Tabs.Trigger value="basic" className="rounded-full border border-line px-3 py-1.5 text-sm text-muted data-[state=active]:border-gold data-[state=active]:bg-gold data-[state=active]:text-[#1a1208]">
+              Basic
+            </Tabs.Trigger>
+            <Tabs.Trigger value="freeform" className="rounded-full border border-line px-3 py-1.5 text-sm text-muted data-[state=active]:border-gold data-[state=active]:bg-gold data-[state=active]:text-[#1a1208]">
+              Freeform
+            </Tabs.Trigger>
+            <Tabs.Trigger value="stereotype" className="rounded-full border border-line px-3 py-1.5 text-sm text-muted data-[state=active]:border-gold data-[state=active]:bg-gold data-[state=active]:text-[#1a1208]">
+              Portrait
+            </Tabs.Trigger>
+          </Tabs.List>
+
+          <Tabs.Content value="basic">
+            <Field label="Character name" htmlFor="hero-name">
+              <div className="flex gap-2">
+                <TextInput id="hero-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Optional" />
+                <Button variant="ghost" icon={<Dices className="size-4" />} onClick={() => setName(NAMES[Math.floor(Math.random() * NAMES.length)])}>
+                  Random
+                </Button>
               </div>
-            </div>
-            <div className="field">
-              <label htmlFor="hero-age">Age</label>
-              <div className="composer-row">
-                <input id="hero-age" type="number" min={1} max={999} value={age} onChange={(e) => setAge(e.target.value)} />
-                <button className="ghost-btn" type="button" onClick={() => setAge(String(16 + Math.floor(Math.random() * 40)))}>Random</button>
+            </Field>
+            <Field label="Age" htmlFor="hero-age">
+              <div className="flex gap-2">
+                <TextInput id="hero-age" type="number" min={1} max={999} value={age} onChange={(e) => setAge(e.target.value)} />
+                <Button variant="ghost" icon={<Dices className="size-4" />} onClick={() => setAge(String(16 + Math.floor(Math.random() * 40)))}>
+                  Random
+                </Button>
               </div>
-            </div>
-            <div className="field">
-              <label htmlFor="hero-gender">Gender</label>
-              <div className="composer-row">
-                <select id="hero-gender" value={gender} onChange={(e) => setGender(e.target.value)}>
+            </Field>
+            <Field label="Gender" htmlFor="hero-gender">
+              <div className="flex gap-2">
+                <TextSelect id="hero-gender" value={gender} onChange={(e) => setGender(e.target.value)}>
                   <option value="">Optional</option>
                   <option value="male">Male</option>
                   <option value="female">Female</option>
                   <option value="other">Other</option>
-                </select>
-                <button className="ghost-btn" type="button" onClick={() => setGender(GENDERS[Math.floor(Math.random() * GENDERS.length)])}>Random</button>
+                </TextSelect>
+                <Button variant="ghost" icon={<Dices className="size-4" />} onClick={() => setGender(GENDERS[Math.floor(Math.random() * GENDERS.length)])}>
+                  Random
+                </Button>
               </div>
+            </Field>
+          </Tabs.Content>
+
+          <Tabs.Content value="freeform">
+            <Field label="Story inspiration" htmlFor="inspiration">
+              <TextArea id="inspiration" rows={8} value={inspiration} onChange={(e) => setInspiration(e.target.value)} placeholder="World, tone, themes, or a first scene…" />
+            </Field>
+          </Tabs.Content>
+
+          <Tabs.Content value="stereotype">
+            <p className="mb-3 text-sm text-muted">Upload a portrait and let the vision model draft a character build.</p>
+            <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-dashed border-line bg-ink/60 px-4 py-3 text-sm text-muted hover:border-gold/60">
+              <ImagePlus className="size-4 text-gold" />
+              Choose portrait
+              <input
+                type="file"
+                accept="image/*"
+                className="sr-only"
+                onChange={(event) => {
+                  const file = event.target.files?.[0]
+                  if (!file) return
+                  const reader = new FileReader()
+                  reader.onload = () => setImageData(String(reader.result || ''))
+                  reader.readAsDataURL(file)
+                }}
+              />
+            </label>
+            {imageData && <img src={imageData} alt="Portrait preview" className="mt-3 max-w-[180px] rounded-xl border border-line" />}
+            <div className="mt-3">
+              <Button variant="ghost" icon={<Wand2 className="size-4" />} onClick={() => void analyze()} disabled={!imageData || busy}>
+                Analyze portrait
+              </Button>
             </div>
-          </>
-        )}
+            {status && <p className="mt-2 text-sm text-muted">{status}</p>}
+            {build && <pre className="mt-2 overflow-auto whitespace-pre-wrap rounded-xl border border-line bg-ink p-3 text-sm text-muted">{JSON.stringify(build, null, 2)}</pre>}
+          </Tabs.Content>
+        </Tabs.Root>
 
-        {tab === 'freeform' && (
-          <div className="field">
-            <label htmlFor="inspiration">Story inspiration</label>
-            <textarea id="inspiration" rows={8} value={inspiration} onChange={(e) => setInspiration(e.target.value)} placeholder="World, tone, themes, or a first scene…" />
-          </div>
-        )}
-
-        {tab === 'stereotype' && (
-          <>
-            <p className="muted">Upload a portrait and let the vision model draft a character build.</p>
-            <input
-              type="file"
-              accept="image/*"
-              onChange={(event) => {
-                const file = event.target.files?.[0]
-                if (!file) return
-                const reader = new FileReader()
-                reader.onload = () => setImageData(String(reader.result || ''))
-                reader.readAsDataURL(file)
-              }}
-            />
-            {imageData && <img src={imageData} alt="Portrait preview" style={{ maxWidth: '180px', marginTop: '0.8rem', borderRadius: 12 }} />}
-            <div style={{ marginTop: '0.8rem' }}>
-              <button className="ghost-btn" onClick={() => void analyze()} disabled={!imageData || busy}>Analyze portrait</button>
-            </div>
-            {status && <p className="muted">{status}</p>}
-            {build && <pre className="muted" style={{ whiteSpace: 'pre-wrap' }}>{JSON.stringify(build, null, 2)}</pre>}
-          </>
-        )}
-
-        {error && <div className="error-banner">{error}</div>}
-        <div className="chip-row" style={{ marginTop: '1rem' }}>
-          <button className="gold-btn" onClick={() => void create()} disabled={busy}>Create adventure</button>
-          <button className="ghost-btn" onClick={onCancel}>Back</button>
+        {error && <Banner tone="error">{error}</Banner>}
+        <div className="mt-4 flex flex-wrap gap-2">
+          <Button variant="gold" icon={<Sparkles className="size-4" />} onClick={() => void create()} disabled={busy}>
+            Create adventure
+          </Button>
+          <Button variant="ghost" icon={<ArrowLeft className="size-4" />} onClick={onCancel}>
+            Back
+          </Button>
         </div>
-      </div>
-    </div>
+      </Panel>
+    </PageFrame>
   )
 }

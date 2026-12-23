@@ -1,4 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
+import { Tabs } from 'radix-ui'
+import {
+  Backpack,
+  Clock3,
+  Dices,
+  Map,
+  Pause,
+  Play,
+  ScrollText,
+  Send,
+  Users,
+  Volume2,
+  VolumeX,
+} from 'lucide-react'
 import { api } from '../api/endpoints'
 import { ApiError } from '../api/client'
 import type {
@@ -13,6 +28,14 @@ import { useTts } from '../hooks/useTts'
 import { CharacterSheet } from './CharacterSheet'
 import { ScenarioPanel } from './ScenarioPanel'
 import { WorldMap } from './WorldMap'
+import { Banner } from './ui/Banner'
+import { Button } from './ui/Button'
+import { TextArea } from './ui/Field'
+import { MarkdownProse } from './ui/MarkdownProse'
+import { SectionTitle } from './ui/Panel'
+import { Hint } from './ui/Tooltip'
+import { cn } from '../lib/cn'
+import { fadeUp } from '../lib/motion'
 
 interface Props {
   seedId: number
@@ -24,6 +47,15 @@ interface Props {
 }
 
 const PAGE_SIZE = 25
+
+const KIND_BORDER: Record<string, string> = {
+  narration: 'border-l-gold',
+  dialogue: 'border-l-moss-bright',
+  player_input: 'border-l-[#7aa2c8]',
+  dice: 'border-l-ember',
+  arbiter: 'border-l-ember',
+  combat: 'border-l-ember',
+}
 
 export function GameHud({ seedId, seedData, building, ttsProvider, elevenLabsReady, onWorldReady }: Props) {
   const [world, setWorld] = useState<WorldPayload | null>(null)
@@ -37,6 +69,7 @@ export function GameHud({ seedId, seedData, building, ttsProvider, elevenLabsRea
   const [progress, setProgress] = useState<string[]>([])
   const [dice, setDice] = useState<Record<string, unknown> | null>(null)
   const [leftTab, setLeftTab] = useState<'map' | 'places' | 'folk' | 'quests'>('map')
+  const [mobilePane, setMobilePane] = useState<'world' | 'chronicle' | 'hero'>('chronicle')
   const logRef = useRef<HTMLDivElement | null>(null)
   const tts = useTts(ttsProvider, elevenLabsReady)
 
@@ -187,93 +220,151 @@ export function GameHud({ seedId, seedData, building, ttsProvider, elevenLabsRea
   const knownFolk = (world?.characters || []).filter((npc) => npc.acquaintance_level !== 'unknown')
   const scenarioActive = world?.scenario?.status === 'active'
 
-  return (
-    <div className="hud">
-      <aside className="hud-panel">
-        <div className="chip-row" style={{ marginBottom: '0.7rem' }}>
-          {(['map', 'places', 'folk', 'quests'] as const).map((tab) => (
-            <button key={tab} className={`tab ${leftTab === tab ? 'active' : ''}`} onClick={() => setLeftTab(tab)}>{tab}</button>
+  const worldPanel = (
+    <aside className="panel-ornate flex h-full min-h-0 flex-col overflow-auto rounded-2xl p-4 lg:max-h-[calc(100dvh-96px)]">
+      <Tabs.Root value={leftTab} onValueChange={(value) => setLeftTab(value as typeof leftTab)}>
+        <Tabs.List className="mb-3 flex flex-wrap gap-1.5">
+          {([
+            ['map', 'Map', Map],
+            ['places', 'Places', Map],
+            ['folk', 'Folk', Users],
+            ['quests', 'Quests', ScrollText],
+          ] as const).map(([id, label, Icon]) => (
+            <Tabs.Trigger
+              key={id}
+              value={id}
+              className="inline-flex items-center gap-1.5 rounded-full border border-line px-2.5 py-1 text-xs tracking-wide text-muted uppercase data-[state=active]:border-gold data-[state=active]:bg-gold data-[state=active]:text-[#1a1208]"
+            >
+              <Icon className="size-3.5" /> {label}
+            </Tabs.Trigger>
           ))}
-        </div>
-        {leftTab === 'map' && (
+        </Tabs.List>
+        <Tabs.Content value="map">
           <WorldMap
             map={map}
             currentLocationId={world?.current_location?.id}
             destinations={scenarioActive ? [] : world?.destinations || []}
             onTravel={(id) => void travel(id)}
           />
-        )}
-        {leftTab === 'places' && (
-          <div className="stack">
-            <p className="muted">Now: {world?.current_location?.name || 'Unknown'}</p>
+        </Tabs.Content>
+        <Tabs.Content value="places">
+          <div className="flex flex-col gap-2.5">
+            <p className="text-sm text-muted">Now: {world?.current_location?.name || 'Unknown'}</p>
             {(world?.locations || []).map((loc) => (
-              <div key={loc.id}><strong>{loc.name}</strong><div className="muted">{loc.description}</div></div>
-            ))}
-            {(world?.events || []).map((event) => (
-              <div key={event.id}><strong>{event.name}</strong><div className="muted">{event.description}</div></div>
-            ))}
-          </div>
-        )}
-        {leftTab === 'folk' && (
-          <div className="stack">
-            {knownFolk.map((npc) => (
-              <div key={npc.id}><strong>{npc.display_name || npc.name}</strong><div className="muted">{npc.description}</div></div>
-            ))}
-            {!knownFolk.length && <p className="muted">No acquaintances yet.</p>}
-          </div>
-        )}
-        {leftTab === 'quests' && (
-          <div className="stack">
-            {(world?.quests || []).map((quest) => (
-              <div key={quest.id}>
-                <strong>{quest.name}</strong>
-                <div className="muted">{quest.description}</div>
-                <div className="muted">Reward: {quest.exp_reward ?? 0} XP · {quest.currency_reward ?? 0} coin</div>
+              <div key={loc.id} className="rounded-xl border border-line/60 bg-white/3 p-2.5">
+                <strong>{loc.name}</strong>
+                <div className="text-sm text-muted">{loc.description}</div>
               </div>
             ))}
-            {!world?.quests?.length && <p className="muted">No quests recorded.</p>}
+            {(world?.events || []).map((event) => (
+              <div key={event.id} className="rounded-xl border border-ember/30 bg-ember/8 p-2.5">
+                <strong>{event.name}</strong>
+                <div className="text-sm text-muted">{event.description}</div>
+              </div>
+            ))}
           </div>
-        )}
-      </aside>
+        </Tabs.Content>
+        <Tabs.Content value="folk">
+          <div className="flex flex-col gap-2.5">
+            {knownFolk.map((npc) => (
+              <div key={npc.id} className="rounded-xl border border-line/60 bg-white/3 p-2.5">
+                <strong>{npc.display_name || npc.name}</strong>
+                <div className="text-sm text-muted">{npc.description}</div>
+              </div>
+            ))}
+            {!knownFolk.length && <p className="text-sm text-muted">No acquaintances yet.</p>}
+          </div>
+        </Tabs.Content>
+        <Tabs.Content value="quests">
+          <div className="flex flex-col gap-2.5">
+            {(world?.quests || []).map((quest) => (
+              <div key={quest.id} className="rounded-xl border border-line/60 bg-white/3 p-2.5">
+                <strong>{quest.name}</strong>
+                <div className="text-sm text-muted">{quest.description}</div>
+                <div className="text-sm text-muted">Reward: {quest.exp_reward ?? 0} XP · {quest.currency_reward ?? 0} coin</div>
+              </div>
+            ))}
+            {!world?.quests?.length && <p className="text-sm text-muted">No quests recorded.</p>}
+          </div>
+        </Tabs.Content>
+      </Tabs.Root>
+    </aside>
+  )
 
-      <section className="hud-panel">
-        <div className="map-toolbar">
-          <h3>Arbiter Log</h3>
-          <div className="chip-row">
-            {world?.clock?.display && <span className="clock">{world.clock.display}</span>}
-            <label className="muted">
-              <input
-                type="checkbox"
-                checked={tts.enabled}
-                disabled={!tts.available && ttsProvider !== 'none'}
-                onChange={(e) => tts.setEnabled(e.target.checked)}
-              /> TTS
-            </label>
-          </div>
-        </div>
-        {building && progress.length > 0 && !world && (
-          <div className="progress-log stack">
-            {progress.map((line, index) => <div key={index} className="entry">{line}</div>)}
-          </div>
-        )}
-        <div className="transcript" ref={logRef}>
-          {transcript.length > visibleCount && (
-            <button className="ghost-btn" onClick={() => setVisibleCount((count) => count + PAGE_SIZE)}>Show earlier lines</button>
+  const chroniclePanel = (
+    <section className="panel-ornate flex h-full min-h-0 flex-col overflow-hidden rounded-2xl p-4 lg:max-h-[calc(100dvh-96px)]">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <SectionTitle className="mb-0 inline-flex items-center gap-2">
+          <ScrollText className="size-3.5" /> Arbiter Log
+        </SectionTitle>
+        <div className="flex flex-wrap items-center gap-2">
+          {world?.clock?.display && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-line px-2.5 py-1 text-sm text-gold-bright">
+              <Clock3 className="size-3.5" /> {world.clock.display}
+            </span>
           )}
-          {visibleEntries.map((entry) => (
-            <article key={entry.id} className={`entry ${entry.kind}`}>
-              {(entry.kind === 'narration' || entry.kind === 'dialogue') && (
-                <button className="tts-btn" onClick={() => tts.toggleEntry(seedId, entry)} aria-label="Play line">
-                  {tts.playingId === entry.id ? '■' : '▶'}
-                </button>
+          <Hint label={tts.enabled ? 'Disable spoken narration' : 'Enable spoken narration'}>
+            <button
+              type="button"
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-sm',
+                tts.enabled ? 'border-gold bg-gold text-[#1a1208]' : 'border-line text-muted',
               )}
-              <div className="speaker">{entry.speaker || entry.kind}</div>
-              <p>{entry.text}</p>
-            </article>
+              disabled={!tts.available && ttsProvider !== 'none'}
+              onClick={() => tts.setEnabled(!tts.enabled)}
+            >
+              {tts.enabled ? <Volume2 className="size-3.5" /> : <VolumeX className="size-3.5" />}
+              TTS
+            </button>
+          </Hint>
+        </div>
+      </div>
+      {building && progress.length > 0 && !world && (
+        <div className="mb-3 max-h-64 overflow-auto">
+          {progress.map((line, index) => (
+            <div key={index} className="mb-2 rounded-xl border border-line/60 bg-white/3 p-2.5 text-sm text-muted">{line}</div>
           ))}
         </div>
-        {error && <div className="error-banner">{error}</div>}
-        {scenarioActive && world?.scenario ? (
+      )}
+      <div className="flex min-h-[280px] flex-1 flex-col gap-2 overflow-auto pr-1" ref={logRef}>
+        {transcript.length > visibleCount && (
+          <Button variant="ghost" onClick={() => setVisibleCount((count) => count + PAGE_SIZE)}>Show earlier lines</Button>
+        )}
+        <AnimatePresence initial={false}>
+          {visibleEntries.map((entry) => (
+            <motion.article
+              key={entry.id}
+              variants={fadeUp}
+              initial="hidden"
+              animate="show"
+              className={cn(
+                'rounded-xl border border-white/5 border-l-[3px] bg-white/3 p-3',
+                KIND_BORDER[entry.kind] || 'border-l-line',
+              )}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="text-xs tracking-[0.12em] text-gold uppercase">{entry.speaker || entry.kind}</div>
+                {(entry.kind === 'narration' || entry.kind === 'dialogue') && (
+                  <Hint label={tts.playingId === entry.id ? 'Stop line' : 'Play line'}>
+                    <button
+                      type="button"
+                      className="text-muted hover:text-gold-bright"
+                      onClick={() => tts.toggleEntry(seedId, entry)}
+                      aria-label="Play line"
+                    >
+                      {tts.playingId === entry.id ? <Pause className="size-4" /> : <Play className="size-4" />}
+                    </button>
+                  </Hint>
+                )}
+              </div>
+              <MarkdownProse text={entry.text} className="mt-1" />
+            </motion.article>
+          ))}
+        </AnimatePresence>
+      </div>
+      {error && <Banner tone="error">{error}</Banner>}
+      {scenarioActive && world?.scenario ? (
+        <div className="mt-3">
           <ScenarioPanel
             view={world.scenario}
             items={world.items || []}
@@ -282,61 +373,124 @@ export function GameHud({ seedId, seedData, building, ttsProvider, elevenLabsRea
             onAction={(payload) => void scenarioAction(payload)}
             onAbort={() => void abortScenario()}
           />
-        ) : (
-          <div className="composer">
-            <div className="chip-row">
-              {suggestions.map((suggestion) => (
-                <button key={suggestion} className="chip" onClick={() => void submitAction(suggestion)} disabled={busy || !world?.main_character}>
-                  {suggestion}
-                </button>
-              ))}
-            </div>
-            <textarea
-              rows={3}
-              value={action}
-              onChange={(e) => setAction(e.target.value)}
-              placeholder="Declare your action… (Ctrl+Enter to submit)"
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-                  e.preventDefault()
-                  void submitAction()
-                }
-              }}
-            />
-            <button className="gold-btn" onClick={() => void submitAction()} disabled={busy || !action.trim() || !world?.main_character}>
-              {busy ? 'The Arbiter is weighing…' : 'Submit action'}
-            </button>
-          </div>
-        )}
-      </section>
-
-      <aside className="hud-panel">
-        <h3>Character</h3>
-        <CharacterSheet
-          character={world?.main_character || null}
-          stats={world?.stats || []}
-          skills={world?.skills || []}
-          statuses={world?.statuses || []}
-          relationships={world?.relationships || []}
-        />
-        <h3 style={{ marginTop: '1rem' }}>Inventory</h3>
-        <div className="stack">
-          {(world?.items || []).map((item) => (
-            <div key={item.id}><strong>{item.name}</strong><div className="muted">{item.description}</div></div>
-          ))}
-          {!world?.items?.length && <p className="muted">Pack is empty.</p>}
         </div>
-      </aside>
-
-      {dice && (
-        <div className={`dice-overlay visible ${dice.success ? 'success' : 'failure'}`}>
-          <div className="dice-card">
-            <div className="dice-face">{String(dice.d20 ?? '?')}</div>
-            <div>{String(dice.ability || 'check')} vs DC {String(dice.dc ?? '?')}</div>
-            <div className="muted">Total {String(dice.total ?? '?')}</div>
+      ) : (
+        <div className="mt-3 flex flex-col gap-2">
+          <div className="flex flex-wrap gap-2">
+            {suggestions.map((suggestion) => (
+              <button
+                key={suggestion}
+                className="rounded-full border border-line bg-ink px-3 py-1 text-sm text-muted hover:border-gold/60 hover:text-ivory disabled:opacity-45"
+                onClick={() => void submitAction(suggestion)}
+                disabled={busy || !world?.main_character}
+              >
+                {suggestion}
+              </button>
+            ))}
           </div>
+          <TextArea
+            rows={3}
+            value={action}
+            onChange={(e) => setAction(e.target.value)}
+            placeholder="Declare your action… (Ctrl+Enter to submit)"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                e.preventDefault()
+                void submitAction()
+              }
+            }}
+          />
+          <Button
+            variant="gold"
+            icon={<Send className="size-4" />}
+            onClick={() => void submitAction()}
+            disabled={busy || !action.trim() || !world?.main_character}
+          >
+            {busy ? 'The Arbiter is weighing…' : 'Submit action'}
+          </Button>
         </div>
       )}
+    </section>
+  )
+
+  const heroPanel = (
+    <aside className="panel-ornate h-full min-h-0 overflow-auto rounded-2xl p-4 lg:max-h-[calc(100dvh-96px)]">
+      <SectionTitle>Character</SectionTitle>
+      <CharacterSheet
+        character={world?.main_character || null}
+        stats={world?.stats || []}
+        skills={world?.skills || []}
+        statuses={world?.statuses || []}
+        relationships={world?.relationships || []}
+      />
+      <SectionTitle className="mt-4 inline-flex items-center gap-2">
+        <Backpack className="size-3.5" /> Inventory
+      </SectionTitle>
+      <div className="flex flex-col gap-2">
+        {(world?.items || []).map((item) => (
+          <div key={item.id} className="rounded-xl border border-line/60 bg-white/3 p-2.5">
+            <strong>{item.name}</strong>
+            <div className="text-sm text-muted">{item.description}</div>
+          </div>
+        ))}
+        {!world?.items?.length && <p className="text-sm text-muted">Pack is empty.</p>}
+      </div>
+    </aside>
+  )
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="mx-auto grid min-h-0 w-full max-w-[1600px] flex-1 gap-3 overflow-hidden p-3 lg:grid-cols-[minmax(220px,260px)_minmax(0,1fr)_minmax(260px,340px)]">
+        <div className={cn('min-h-0', mobilePane !== 'world' && 'hidden lg:block')}>{worldPanel}</div>
+        <div className={cn('min-h-0', mobilePane !== 'chronicle' && 'hidden lg:block')}>{chroniclePanel}</div>
+        <div className={cn('min-h-0', mobilePane !== 'hero' && 'hidden lg:block')}>{heroPanel}</div>
+      </div>
+
+      <div className="shrink-0 lg:hidden">
+        <nav className="grid grid-cols-3 border-t border-line bg-obsidian/90 backdrop-blur-md">
+          {([
+            ['world', 'World', Map],
+            ['chronicle', 'Transcript', ScrollText],
+            ['hero', 'Character', Users],
+          ] as const).map(([id, label, Icon]) => (
+            <button
+              key={id}
+              type="button"
+              className={cn(
+                'flex flex-col items-center gap-1 py-2.5 text-xs tracking-wide uppercase',
+                mobilePane === id ? 'text-gold-bright' : 'text-muted',
+              )}
+              onClick={() => setMobilePane(id)}
+            >
+              <Icon className="size-4" />
+              {label}
+            </button>
+          ))}
+        </nav>
+      </div>
+
+      <AnimatePresence>
+        {dice && (
+          <motion.div
+            className="pointer-events-none fixed inset-0 z-40 grid place-items-center bg-black/25"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.92, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96 }}
+              className="min-w-[220px] rounded-2xl border border-gold bg-panel px-5 py-4 text-center shadow-2xl"
+            >
+              <Dices className="mx-auto mb-1 size-5 text-gold" />
+              <div className="font-display text-4xl text-gold-bright">{String(dice.d20 ?? '?')}</div>
+              <div className="mt-1 text-sm">{String(dice.ability || 'check')} vs DC {String(dice.dc ?? '?')}</div>
+              <div className="text-sm text-muted">Total {String(dice.total ?? '?')}</div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   )
 }

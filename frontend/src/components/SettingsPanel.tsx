@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
+import { Tabs } from 'radix-ui'
+import { ArrowLeft, KeyRound, Save, Volume2, WandSparkles } from 'lucide-react'
 import { api } from '../api/endpoints'
 import { ApiError } from '../api/client'
 import type { LlmKeyStatus, ProviderPreset, SettingsPayload, TtsProvider } from '../api/types'
+import { Button } from './ui/Button'
+import { Banner } from './ui/Banner'
+import { Field, TextInput, TextSelect } from './ui/Field'
+import { PageFrame, Panel } from './ui/Panel'
 
 interface Props {
   onBack: () => void
@@ -130,97 +136,123 @@ export function SettingsPanel({ onBack, onChanged }: Props) {
 
   if (!settings) {
     return (
-      <div className="panel-page">
-        <div className="sheet" style={{ padding: '1.4rem' }}>
-          <h2>Settings</h2>
-          {error ? <div className="error-banner">{error}</div> : <p className="muted">Loading…</p>}
-          <button className="ghost-btn" onClick={onBack}>Back to menu</button>
-        </div>
-      </div>
+      <PageFrame>
+        <Panel className="p-6">
+          <h2 className="font-display text-3xl tracking-wide text-gold-bright">Settings</h2>
+          {error ? <Banner tone="error">{error}</Banner> : <p className="mt-3 text-muted">Loading…</p>}
+          <Button variant="ghost" className="mt-4" icon={<ArrowLeft className="size-4" />} onClick={onBack}>
+            Back to menu
+          </Button>
+        </Panel>
+      </PageFrame>
     )
   }
 
   return (
-    <div className="panel-page">
-      <div className="sheet" style={{ padding: '1.4rem' }}>
-        <h2>Settings</h2>
-        <p className="muted">These choices apply only to your account. Local runtimes do not need an API key.</p>
-        {error && <div className="error-banner">{error}</div>}
-        {message && <div className="ok-banner">{message}</div>}
+    <PageFrame>
+      <Panel className="p-5 sm:p-7">
+        <h2 className="font-display text-3xl tracking-wide text-gold-bright">Settings</h2>
+        <p className="mt-1 text-sm text-muted">These choices apply only to your account. Local runtimes do not need an API key.</p>
+        {error && <Banner tone="error">{error}</Banner>}
+        {message && <Banner tone="ok">{message}</Banner>}
 
-        <div className="field">
-          <label htmlFor="provider">AI provider</label>
-          <select id="provider" value={settings.provider} onChange={(e) => applyProvider(e.target.value)}>
-            {presets.map((preset) => (
-              <option key={preset.id} value={preset.id}>{preset.label}</option>
-            ))}
-          </select>
-        </div>
-        <div className="field">
-          <label htmlFor="base-url">Base URL</label>
-          <input id="base-url" value={settings.base_url} onChange={(e) => setSettings({ ...settings, base_url: e.target.value })} placeholder="https://openrouter.ai/api/v1" />
-        </div>
-        <div className="field">
-          <label htmlFor="fast-model">Fast model</label>
-          <input id="fast-model" value={settings.fast_model} onChange={(e) => setSettings({ ...settings, fast_model: e.target.value })} />
-        </div>
-        <div className="field">
-          <label htmlFor="reasoning-model">Reasoning / world-building model</label>
-          <input id="reasoning-model" value={settings.reasoning_model} onChange={(e) => setSettings({ ...settings, reasoning_model: e.target.value })} />
-        </div>
-        <div className="field">
-          <label htmlFor="vision-model">Vision model</label>
-          <input id="vision-model" value={settings.vision_model} onChange={(e) => setSettings({ ...settings, vision_model: e.target.value })} />
-        </div>
-        <div className="field">
-          <label htmlFor="tts-provider">Text-to-speech</label>
-          <select
-            id="tts-provider"
-            value={settings.tts_provider}
-            onChange={(e) => setSettings({ ...settings, tts_provider: e.target.value as TtsProvider })}
-          >
-            <option value="none">Disabled</option>
-            <option value="browser">Browser speech (Web Speech API)</option>
-            <option value="elevenlabs">ElevenLabs</option>
-          </select>
-        </div>
-        <button className="gold-btn" onClick={() => void save()} disabled={busy}>Save settings</button>
+        <Tabs.Root defaultValue="provider" className="mt-5">
+          <Tabs.List className="mb-5 flex flex-wrap gap-2">
+            <Tabs.Trigger value="provider" className="inline-flex items-center gap-2 rounded-full border border-line px-3 py-1.5 text-sm text-muted data-[state=active]:border-gold data-[state=active]:bg-gold data-[state=active]:text-[#1a1208]">
+              <WandSparkles className="size-4" /> AI provider
+            </Tabs.Trigger>
+            <Tabs.Trigger value="speech" className="inline-flex items-center gap-2 rounded-full border border-line px-3 py-1.5 text-sm text-muted data-[state=active]:border-gold data-[state=active]:bg-gold data-[state=active]:text-[#1a1208]">
+              <Volume2 className="size-4" /> Speech
+            </Tabs.Trigger>
+            <Tabs.Trigger value="keys" className="inline-flex items-center gap-2 rounded-full border border-line px-3 py-1.5 text-sm text-muted data-[state=active]:border-gold data-[state=active]:bg-gold data-[state=active]:text-[#1a1208]">
+              <KeyRound className="size-4" /> API keys
+            </Tabs.Trigger>
+          </Tabs.List>
 
-        <h3 style={{ marginTop: '1.6rem' }}>API keys</h3>
-        <p className="muted">
-          {selectedPreset?.requires_api_key
-            ? 'This provider needs a key. It is stored encrypted in server memory for your session and never returned to the browser.'
-            : 'This provider can run without a key. You may still paste one if your local server expects it.'}
-        </p>
-        <form className="field" onSubmit={(event) => { event.preventDefault(); void saveLlmKey() }}>
-          <label htmlFor="llm-key">AI provider API key</label>
-          <input id="llm-key" type="password" autoComplete="off" value={llmKey} onChange={(e) => setLlmKey(e.target.value)} placeholder="Optional for Ollama / LM Studio" />
-        </form>
-        <p className={llmStatus?.present ? 'ok-banner' : 'error-banner'}>
-          {llmStatus?.present ? 'Provider is ready to play.' : 'Provider is not ready yet.'}
-          {llmStatus?.key_bound ? ' A key is bound to this session.' : ''}
-        </p>
-        <div className="chip-row">
-          <button className="gold-btn" onClick={() => void saveLlmKey()} disabled={busy || !llmKey.trim()}>Save key</button>
-          <button className="ghost-btn" onClick={() => void clearLlmKey()} disabled={!llmStatus?.key_bound}>Clear key</button>
-        </div>
+          <Tabs.Content value="provider">
+            <Field label="AI provider" htmlFor="provider">
+              <TextSelect id="provider" value={settings.provider} onChange={(e) => applyProvider(e.target.value)}>
+                {presets.map((preset) => (
+                  <option key={preset.id} value={preset.id}>{preset.label}</option>
+                ))}
+              </TextSelect>
+            </Field>
+            <Field label="Base URL" htmlFor="base-url">
+              <TextInput id="base-url" value={settings.base_url} onChange={(e) => setSettings({ ...settings, base_url: e.target.value })} placeholder="https://openrouter.ai/api/v1" />
+            </Field>
+            <Field label="Fast model" htmlFor="fast-model">
+              <TextInput id="fast-model" value={settings.fast_model} onChange={(e) => setSettings({ ...settings, fast_model: e.target.value })} />
+            </Field>
+            <Field label="Reasoning / world-building model" htmlFor="reasoning-model">
+              <TextInput id="reasoning-model" value={settings.reasoning_model} onChange={(e) => setSettings({ ...settings, reasoning_model: e.target.value })} />
+            </Field>
+            <Field label="Vision model" htmlFor="vision-model">
+              <TextInput id="vision-model" value={settings.vision_model} onChange={(e) => setSettings({ ...settings, vision_model: e.target.value })} />
+            </Field>
+            <Button variant="gold" icon={<Save className="size-4" />} onClick={() => void save()} disabled={busy}>
+              Save settings
+            </Button>
+          </Tabs.Content>
 
-        <form className="field" style={{ marginTop: '1.2rem' }} onSubmit={(event) => { event.preventDefault(); void saveElevenKey() }}>
-          <label htmlFor="eleven-key">ElevenLabs API key</label>
-          <input id="eleven-key" type="password" autoComplete="off" value={elevenKey} onChange={(e) => setElevenKey(e.target.value)} />
-        </form>
-        <p className={elevenPresent ? 'ok-banner' : 'muted'}>
-          {elevenPresent ? 'ElevenLabs key is configured.' : 'No ElevenLabs key configured.'}
-        </p>
-        <div className="chip-row">
-          <button className="gold-btn" onClick={() => void saveElevenKey()} disabled={busy || !elevenKey.trim()}>Save ElevenLabs key</button>
-          <button className="ghost-btn" onClick={() => void api.clearElevenLabsKey().then(() => { setElevenPresent(false); onChanged() })} disabled={!elevenPresent}>Clear ElevenLabs key</button>
-        </div>
+          <Tabs.Content value="speech">
+            <Field label="Text-to-speech" htmlFor="tts-provider">
+              <TextSelect
+                id="tts-provider"
+                value={settings.tts_provider}
+                onChange={(e) => setSettings({ ...settings, tts_provider: e.target.value as TtsProvider })}
+              >
+                <option value="none">Disabled</option>
+                <option value="browser">Browser speech (Web Speech API)</option>
+                <option value="elevenlabs">ElevenLabs</option>
+              </TextSelect>
+            </Field>
+            <Button variant="gold" icon={<Save className="size-4" />} onClick={() => void save()} disabled={busy}>
+              Save settings
+            </Button>
+            <form className="mt-6" onSubmit={(event) => { event.preventDefault(); void saveElevenKey() }}>
+              <Field label="ElevenLabs API key" htmlFor="eleven-key">
+                <TextInput id="eleven-key" type="password" autoComplete="off" value={elevenKey} onChange={(e) => setElevenKey(e.target.value)} />
+              </Field>
+            </form>
+            <Banner tone={elevenPresent ? 'ok' : 'muted'}>
+              {elevenPresent ? 'ElevenLabs key is configured.' : 'No ElevenLabs key configured.'}
+            </Banner>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="gold" onClick={() => void saveElevenKey()} disabled={busy || !elevenKey.trim()}>Save ElevenLabs key</Button>
+              <Button variant="ghost" onClick={() => void api.clearElevenLabsKey().then(() => { setElevenPresent(false); onChanged() })} disabled={!elevenPresent}>
+                Clear ElevenLabs key
+              </Button>
+            </div>
+          </Tabs.Content>
 
-        <div style={{ marginTop: '1.4rem' }}>
-          <button className="ghost-btn" onClick={onBack}>Back to menu</button>
+          <Tabs.Content value="keys">
+            <p className="mb-3 text-sm text-muted">
+              {selectedPreset?.requires_api_key
+                ? 'This provider needs a key. It is stored encrypted in server memory for your session and never returned to the browser.'
+                : 'This provider can run without a key. You may still paste one if your local server expects it.'}
+            </p>
+            <form onSubmit={(event) => { event.preventDefault(); void saveLlmKey() }}>
+              <Field label="AI provider API key" htmlFor="llm-key">
+                <TextInput id="llm-key" type="password" autoComplete="off" value={llmKey} onChange={(e) => setLlmKey(e.target.value)} placeholder="Optional for Ollama / LM Studio" />
+              </Field>
+            </form>
+            <Banner tone={llmStatus?.present ? 'ok' : 'error'}>
+              {llmStatus?.present ? 'Provider is ready to play.' : 'Provider is not ready yet.'}
+              {llmStatus?.key_bound ? ' A key is bound to this session.' : ''}
+            </Banner>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="gold" onClick={() => void saveLlmKey()} disabled={busy || !llmKey.trim()}>Save key</Button>
+              <Button variant="ghost" onClick={() => void clearLlmKey()} disabled={!llmStatus?.key_bound}>Clear key</Button>
+            </div>
+          </Tabs.Content>
+        </Tabs.Root>
+
+        <div className="mt-6">
+          <Button variant="ghost" icon={<ArrowLeft className="size-4" />} onClick={onBack}>
+            Back to menu
+          </Button>
         </div>
-      </div>
-    </div>
+      </Panel>
+    </PageFrame>
   )
 }
