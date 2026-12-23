@@ -51,7 +51,7 @@ export function AuthScreen({ error, googleEnabled, onLogin, onSignup }: Props) {
         <h2 className="font-display text-3xl tracking-[0.08em] text-gold-bright uppercase sm:text-4xl">
           Your universe awaits
         </h2>
-        <p className="mt-3 text-sm tracking-wide text-muted">Sign in to start your tabletop chronicle.</p>
+        <p className="mt-3 text-sm tracking-wide text-muted">Sign in to start</p>
       </motion.div>
 
       <motion.div variants={fadeUp} initial="hidden" animate="show" transition={{ delay: 0.06 }} className="w-full">
