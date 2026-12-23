@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react'
+import { ArrowLeft, Footprints, MapPinned } from 'lucide-react'
 import type { Destination, MapLocation, WorldMapPayload } from '../api/types'
+import { Button } from './ui/Button'
 
 interface Props {
   map: WorldMapPayload | null
@@ -18,6 +20,16 @@ const FEATURE_FILL: Record<string, string> = {
   lake: '#2a6f8f',
   river: '#3aa0c8',
   coast: '#2f7ea3',
+}
+
+function formatTravel(minutes: number) {
+  if (minutes < 60) return `${minutes} min`
+  const hours = Math.floor(minutes / 60)
+  const rest = minutes % 60
+  if (hours < 24) return rest ? `${hours}h ${rest}m` : `${hours}h`
+  const days = Math.floor(hours / 24)
+  const hourRest = hours % 24
+  return hourRest ? `${days}d ${hourRest}h` : `${days}d`
 }
 
 function project(locations: MapLocation[]) {
@@ -49,10 +61,15 @@ export function WorldMap({ map, currentLocationId, destinations, onTravel }: Pro
 
   return (
     <div>
-      <div className="map-toolbar">
-        <strong>{focused ? focused.name : 'World map'}</strong>
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <strong className="inline-flex items-center gap-2 font-display text-sm tracking-wide text-gold-bright">
+          <MapPinned className="size-4 text-gold" />
+          {focused ? focused.name : 'World map'}
+        </strong>
         {focused && (
-          <button className="ghost-btn" onClick={() => setFocusId(null)}>Back</button>
+          <Button variant="ghost" className="px-3 py-1.5" icon={<ArrowLeft className="size-4" />} onClick={() => setFocusId(null)}>
+            Back
+          </Button>
         )}
       </div>
       <div className="map-wrap">
@@ -83,9 +100,9 @@ export function WorldMap({ map, currentLocationId, destinations, onTravel }: Pro
                 y1={proj.y(Number(from.latitude))}
                 x2={proj.x(Number(to.longitude))}
                 y2={proj.y(Number(to.latitude))}
-                stroke="#cbd5e1"
+                stroke="#e8d5a3"
                 strokeWidth={0.4}
-                opacity={0.7}
+                opacity={0.55}
               />
             )
           })}
@@ -116,11 +133,11 @@ export function WorldMap({ map, currentLocationId, destinations, onTravel }: Pro
           })}
         </svg>
       </div>
-      <div className="stack" style={{ marginTop: '0.6rem' }}>
+      <div className="mt-2.5 flex flex-col gap-2">
         {destinations.map((dest) => (
-          <button key={dest.id} className="ghost-btn" onClick={() => onTravel(dest.id)}>
-            Travel to {dest.name} · {dest.minutes} min
-          </button>
+          <Button key={dest.id} variant="ghost" className="justify-start" icon={<Footprints className="size-4" />} onClick={() => onTravel(dest.id)}>
+            Travel to {dest.name} · {formatTravel(dest.minutes)}
+          </Button>
         ))}
       </div>
     </div>
