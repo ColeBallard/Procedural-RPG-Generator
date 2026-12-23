@@ -8,18 +8,22 @@ Runs once per deploy, blocks the deploy on failure, and is fully
 idempotent so re-runs are safe.
 
 Steps:
-  1. ``Base.metadata.create_all`` so any newly-defined tables exist.
-  2. The same idempotent schema extras app boot runs
+  1. Reconcile legacy MySQL signed ``INT`` id / FK columns with the ORM's
+     ``INT UNSIGNED`` keys (no-op on SQLite, fresh MySQL, and already
+     unsigned schemas). This must run *before* ``create_all`` or MySQL
+     rejects new FKs with errno 3780.
+  2. ``Base.metadata.create_all`` so any newly-defined tables exist.
+  3. The same idempotent schema extras app boot runs
      (``app/startup.apply_schema_migrations``): column adds, renames,
      retired-column drops, ``UserSettings``, and Google OAuth columns.
-  3. Best-effort install of ``fantasynames`` (the post_compile hook
+  4. Best-effort install of ``fantasynames`` (the post_compile hook
      already installs it in the slug; this is a fallback for ad-hoc
      environments that ran the script directly).
-  4. Seed ``NameLibrary`` synchronously when the table is empty.
+  5. Seed ``NameLibrary`` synchronously when the table is empty.
 
 Environment variables (all optional):
-  AUTO_MIGRATE=0           skip step 2
-  AUTO_SEED_NAMES=0        skip step 4
+  AUTO_MIGRATE=0           skip step 3
+  AUTO_SEED_NAMES=0        skip step 5
   SEED_PER_THEME=N         names per (theme, gender) for procedural sources
   SEED_INCLUDE_BABYNAMES=1 also fetch from the BabyNames REST API
 """
@@ -45,22 +49,28 @@ def main():
     from app.startup import (
         _default_seed_argv,
         apply_schema_migrations,
+        ensure_mysql_unsigned_ids,
     )
 
-    log.info("Step 1/4: Base.metadata.create_all")
+    # Always reconcile before create_all: AUTO_MIGRATE=0 still needs
+    # matching signedness or MySQL cannot create the new unsigned FKs.
+    log.info("Step 1/5: ensure_mysql_unsigned_ids")
+    ensure_mysql_unsigned_ids(engine)
+
+    log.info("Step 2/5: Base.metadata.create_all")
     Base.metadata.create_all(engine)
 
     if os.getenv("AUTO_MIGRATE", "1") != "0":
-        log.info("Step 2/4: apply_schema_migrations")
+        log.info("Step 3/5: apply_schema_migrations")
         apply_schema_migrations(engine)
     else:
-        log.info("Step 2/4: skipped (AUTO_MIGRATE=0)")
+        log.info("Step 3/5: skipped (AUTO_MIGRATE=0)")
 
-    log.info("Step 3/4: ensure fantasynames is importable")
+    log.info("Step 4/5: ensure fantasynames is importable")
     _ensure_fantasynames()
 
     if os.getenv("AUTO_SEED_NAMES", "1") != "0":
-        log.info("Step 4/4: seed NameLibrary if empty")
+        log.info("Step 5/5: seed NameLibrary if empty")
         Session = sessionmaker(bind=engine)
         session = Session()
         try:
@@ -77,7 +87,7 @@ def main():
             log.info("Running seed_name_library with argv=%s", argv)
             seed_main(argv)
     else:
-        log.info("Step 4/4: skipped (AUTO_SEED_NAMES=0)")
+        log.info("Step 5/5: skipped (AUTO_SEED_NAMES=0)")
 
     log.info("app_setup complete.")
     return 0

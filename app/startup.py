@@ -36,7 +36,13 @@ def apply_schema_migrations(engine):
     ``Base.metadata.create_all`` only creates missing tables. These helpers
     add, rename, or drop columns on tables that already exist so a Heroku
     release-phase run and a later web-dyno boot see the same schema.
+
+    ``ensure_mysql_unsigned_ids`` is also invoked *before* ``create_all``
+    because MySQL refuses new unsigned FKs against leftover signed INT
+    keys (errno 3780). Calling it here keeps the helper idempotent if a
+    caller only runs migrations.
     """
+    ensure_mysql_unsigned_ids(engine)
     ensure_schema_extras(engine)
     ensure_table_column_extras(engine)
     rename_columns(engine)
@@ -56,6 +62,250 @@ def run_startup_tasks(engine, session_factory):
 # --------------------------------------------------------------------- #
 # Schema migrations                                                      #
 # --------------------------------------------------------------------- #
+def _quote_ident(name: str) -> str:
+    """Quote a MySQL identifier, escaping embedded backticks."""
+    return "`" + str(name).replace("`", "``") + "`"
+
+
+def _is_id_column(name: str) -> bool:
+    return name == "id" or name.endswith("_id")
+
+
+def mysql_signed_id_columns(engine):
+    """Return ``(table, column)`` pairs that are still signed INT id keys.
+
+    Empty on SQLite, on a database with no tables, and after a successful
+    unsigned-id reconciliation.
+    """
+    if engine.dialect.name != "mysql":
+        return []
+
+    sql = text(
+        """
+        SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE
+          FROM information_schema.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE()
+           AND DATA_TYPE = 'int'
+        """
+    )
+    signed = []
+    with engine.connect() as conn:
+        for table, column, column_type in conn.execute(sql):
+            if not _is_id_column(column):
+                continue
+            if "unsigned" in (column_type or "").lower():
+                continue
+            signed.append((table, column))
+    return signed
+
+
+def _mysql_fk_snapshot(conn):
+    """Capture single- and multi-column FKs so they can be recreated."""
+    rows = conn.execute(text(
+        """
+        SELECT
+          kcu.TABLE_NAME,
+          kcu.CONSTRAINT_NAME,
+          kcu.COLUMN_NAME,
+          kcu.ORDINAL_POSITION,
+          kcu.REFERENCED_TABLE_NAME,
+          kcu.REFERENCED_COLUMN_NAME,
+          rc.UPDATE_RULE,
+          rc.DELETE_RULE
+        FROM information_schema.KEY_COLUMN_USAGE kcu
+        JOIN information_schema.REFERENTIAL_CONSTRAINTS rc
+          ON rc.CONSTRAINT_SCHEMA = kcu.CONSTRAINT_SCHEMA
+         AND rc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME
+         AND rc.TABLE_NAME = kcu.TABLE_NAME
+        WHERE kcu.TABLE_SCHEMA = DATABASE()
+          AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
+        ORDER BY kcu.TABLE_NAME, kcu.CONSTRAINT_NAME, kcu.ORDINAL_POSITION
+        """
+    )).mappings()
+
+    grouped = {}
+    for row in rows:
+        key = (row["TABLE_NAME"], row["CONSTRAINT_NAME"])
+        entry = grouped.get(key)
+        if entry is None:
+            entry = {
+                "table": row["TABLE_NAME"],
+                "constraint": row["CONSTRAINT_NAME"],
+                "columns": [],
+                "ref_table": row["REFERENCED_TABLE_NAME"],
+                "ref_columns": [],
+                "update_rule": row["UPDATE_RULE"] or "RESTRICT",
+                "delete_rule": row["DELETE_RULE"] or "RESTRICT",
+            }
+            grouped[key] = entry
+        entry["columns"].append(row["COLUMN_NAME"])
+        entry["ref_columns"].append(row["REFERENCED_COLUMN_NAME"])
+    return list(grouped.values())
+
+
+def _mysql_fk_exists(conn, table, constraint) -> bool:
+    row = conn.execute(
+        text(
+            """
+            SELECT 1
+              FROM information_schema.TABLE_CONSTRAINTS
+             WHERE TABLE_SCHEMA = DATABASE()
+               AND TABLE_NAME = :table
+               AND CONSTRAINT_NAME = :constraint
+               AND CONSTRAINT_TYPE = 'FOREIGN KEY'
+            """
+        ),
+        {"table": table, "constraint": constraint},
+    ).first()
+    return row is not None
+
+
+def _mysql_drop_foreign_keys(conn, fks):
+    seen = set()
+    for fk in fks:
+        key = (fk["table"], fk["constraint"])
+        if key in seen:
+            continue
+        seen.add(key)
+        conn.execute(text(
+            f"ALTER TABLE {_quote_ident(fk['table'])} "
+            f"DROP FOREIGN KEY {_quote_ident(fk['constraint'])}"
+        ))
+        log.info(
+            "ensure_mysql_unsigned_ids: dropped FK %s.%s",
+            fk["table"], fk["constraint"],
+        )
+
+
+def _mysql_restore_foreign_keys(conn, fks):
+    for fk in fks:
+        if _mysql_fk_exists(conn, fk["table"], fk["constraint"]):
+            continue
+        cols = ", ".join(_quote_ident(c) for c in fk["columns"])
+        ref_cols = ", ".join(_quote_ident(c) for c in fk["ref_columns"])
+        ddl = (
+            f"ALTER TABLE {_quote_ident(fk['table'])} "
+            f"ADD CONSTRAINT {_quote_ident(fk['constraint'])} "
+            f"FOREIGN KEY ({cols}) "
+            f"REFERENCES {_quote_ident(fk['ref_table'])} ({ref_cols})"
+        )
+        update_rule = (fk.get("update_rule") or "RESTRICT").upper()
+        delete_rule = (fk.get("delete_rule") or "RESTRICT").upper()
+        if update_rule not in ("RESTRICT", "NO ACTION"):
+            ddl += f" ON UPDATE {update_rule}"
+        if delete_rule not in ("RESTRICT", "NO ACTION"):
+            ddl += f" ON DELETE {delete_rule}"
+        conn.execute(text(ddl))
+        log.info(
+            "ensure_mysql_unsigned_ids: restored FK %s.%s",
+            fk["table"], fk["constraint"],
+        )
+
+
+def _mysql_unsigned_modify_sql(table, column, nullable, extra, default):
+    parts = [
+        f"ALTER TABLE {_quote_ident(table)}",
+        f"MODIFY {_quote_ident(column)} INT UNSIGNED",
+        "NULL" if nullable else "NOT NULL",
+    ]
+    extra_l = (extra or "").lower()
+    if default is not None and "auto_increment" not in extra_l:
+        parts.append(f"DEFAULT {default}")
+    if extra and extra_l.strip():
+        # Keep AUTO_INCREMENT (and any other EXTRA MySQL reported).
+        parts.append(extra)
+    return " ".join(parts)
+
+
+def ensure_mysql_unsigned_ids(engine):
+    """Flip legacy signed INT ``id`` / ``*_id`` columns to INT UNSIGNED.
+
+    Older ``create_all`` runs (and some hand-applied schemas) created
+    signed INT primary and foreign keys. The current ORM and
+    ``database/ddl.sql`` use ``INT UNSIGNED``. MySQL rejects a foreign
+    key whose signedness does not match the referenced column
+    (errno 3780), which is what broke Heroku release-phase
+    ``Base.metadata.create_all`` when it tried to add ``UserSettings``.
+
+    Safe to call repeatedly:
+      * SQLite and other non-MySQL dialects are a no-op
+      * a fresh MySQL database with no tables is a no-op
+      * a schema that is already unsigned is a no-op
+      * existing row data is preserved; tables are not dropped
+
+    Must run *before* ``Base.metadata.create_all`` on a legacy MySQL
+    database so newly created tables can declare unsigned FKs.
+    """
+    if engine.dialect.name != "mysql":
+        return
+
+    signed = mysql_signed_id_columns(engine)
+    if not signed:
+        return
+
+    log.info(
+        "ensure_mysql_unsigned_ids: converting %d signed INT id column(s)",
+        len(signed),
+    )
+
+    # ALTER TABLE implicit-commits in MySQL, so use a raw connection
+    # rather than engine.begin().
+    with engine.connect() as conn:
+        fks = _mysql_fk_snapshot(conn)
+        try:
+            if fks:
+                _mysql_drop_foreign_keys(conn, fks)
+                conn.commit()
+
+            cols = conn.execute(text(
+                """
+                SELECT TABLE_NAME, COLUMN_NAME, IS_NULLABLE, EXTRA,
+                       COLUMN_DEFAULT, COLUMN_TYPE
+                  FROM information_schema.COLUMNS
+                 WHERE TABLE_SCHEMA = DATABASE()
+                   AND DATA_TYPE = 'int'
+                """
+            )).mappings()
+            for col in cols:
+                if not _is_id_column(col["COLUMN_NAME"]):
+                    continue
+                if "unsigned" in (col["COLUMN_TYPE"] or "").lower():
+                    continue
+                default = col["COLUMN_DEFAULT"]
+                # information_schema may return the default as a string.
+                if default is not None and not str(default).lstrip("-").isdigit():
+                    default = None
+                extra = col["EXTRA"] or ""
+                if "auto_increment" in extra.lower():
+                    extra = "AUTO_INCREMENT"
+                else:
+                    extra = ""
+                ddl = _mysql_unsigned_modify_sql(
+                    col["TABLE_NAME"],
+                    col["COLUMN_NAME"],
+                    col["IS_NULLABLE"] == "YES",
+                    extra,
+                    default,
+                )
+                conn.execute(text(ddl))
+                log.info(
+                    "ensure_mysql_unsigned_ids: %s.%s -> INT UNSIGNED",
+                    col["TABLE_NAME"], col["COLUMN_NAME"],
+                )
+            conn.commit()
+        finally:
+            if fks:
+                _mysql_restore_foreign_keys(conn, fks)
+                conn.commit()
+
+    remaining = mysql_signed_id_columns(engine)
+    if remaining:
+        raise RuntimeError(
+            "ensure_mysql_unsigned_ids: signed INT id columns remain: "
+            + ", ".join(f"{t}.{c}" for t, c in remaining)
+        )
+
+
 _EXPECTED_SEED_COLUMNS = {
     "naming_themes": "ALTER TABLE Seeds ADD COLUMN naming_themes TEXT",
     # Phase 5 (autonomous events): tracks the in-world datetime at which
@@ -81,6 +331,10 @@ _EXPECTED_TABLE_COLUMNS = {
         # MySQL; the read path joins by id explicitly instead.
         "current_location_id":
             "ALTER TABLE Characters ADD COLUMN current_location_id INTEGER",
+        # MySQL override applied in ensure_table_column_extras so a newly
+        # added pointer matches Locations.id (INT UNSIGNED).
+        "current_location_id_mysql":
+            "ALTER TABLE Characters ADD COLUMN current_location_id INT UNSIGNED",
     },
 }
 
@@ -243,10 +497,15 @@ def ensure_table_column_extras(engine):
                         table, e)
             continue
 
+        dialect = engine.dialect.name
         with engine.begin() as conn:
             for column, ddl in columns.items():
+                if column.endswith("_mysql"):
+                    continue
                 if column in existing:
                     continue
+                if dialect == "mysql":
+                    ddl = columns.get(f"{column}_mysql", ddl)
                 try:
                     conn.execute(text(ddl))
                     log.info("ensure_table_column_extras: added %s.%s",

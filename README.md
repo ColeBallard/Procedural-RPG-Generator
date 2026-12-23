@@ -144,7 +144,7 @@ python -m scripts.app_setup
 python app.py
 ```
 
-`scripts.app_setup` creates tables, applies the same idempotent schema extras as app boot, and seeds `NameLibrary` when it is empty. The FastAPI app also creates missing tables on startup.
+`scripts.app_setup` creates tables, applies the same idempotent schema extras as app boot, and seeds `NameLibrary` when it is empty. The FastAPI app also creates missing tables on startup. On MySQL, both paths first convert leftover signed `INT` `id` / `*_id` columns to `INT UNSIGNED` so new foreign keys match the ORM (legacy JawsDB databases otherwise fail with errno 3780). SQLite and fresh MySQL installs are unchanged. The same conversion is available as `database/migration_make_ids_unsigned.sql` if you prefer to apply it by hand.
 
 For frontend work, run the API and the Vite dev server in two terminals:
 
@@ -189,7 +189,7 @@ The root `package.json` pins Node 22 and runs `heroku-postbuild` (`cd frontend &
 
 ## Tests
 
-The default suite uses in-memory SQLite and does not need MySQL, dummy `DB_*` values, or API keys:
+The default suite uses in-memory SQLite and does not need MySQL, dummy `DB_*` values, or API keys. MySQL signed-to-unsigned migration tests run when `MYSQL_TEST_URL` points at a disposable MySQL database:
 
 ```bash
 pytest -q -m "not llm"
