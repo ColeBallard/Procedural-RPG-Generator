@@ -26,7 +26,7 @@ from app.session_cookie import (
     load_session,
     session_max_age,
 )
-from app.startup import run_startup_tasks
+from app.startup import ensure_mysql_unsigned_ids, run_startup_tasks
 from app.webctx import AppConfig, SessionDict, bind_request
 
 # Double-submit-cookie CSRF: a non-HttpOnly cookie holds a per-browser token
@@ -537,6 +537,12 @@ def createApp(*, testing=False, session_factory=None, config_overrides=None):
 
     if session_factory is None and not testing:
         engine = get_engine()
+        # Legacy MySQL databases may still have signed INT keys. Convert
+        # them before create_all so new unsigned FKs (UserSettings, …)
+        # are accepted. No-op on SQLite and already-unsigned schemas.
+        # AUTO_MIGRATE=0 skips this along with the other schema extras.
+        if os.getenv('AUTO_MIGRATE', '1') != '0':
+            ensure_mysql_unsigned_ids(engine)
         Base.metadata.create_all(engine)
         Session = get_session_factory()
         app.config['SESSION_FACTORY'] = Session
