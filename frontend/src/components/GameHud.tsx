@@ -450,8 +450,8 @@ export function GameHud({ seedId, seedData, building, ttsProvider, elevenLabsRea
         <nav className="grid grid-cols-3 border-t border-line bg-obsidian/90 backdrop-blur-md">
           {([
             ['world', 'World', Map],
-            ['chronicle', 'Chronicle', ScrollText],
-            ['hero', 'Hero', Users],
+            ['chronicle', 'Transcript', ScrollText],
+            ['hero', 'Character', Users],
           ] as const).map(([id, label, Icon]) => (
             <button
               key={id}

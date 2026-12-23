@@ -63,7 +63,7 @@ export default function App() {
   if (!auth.ready) {
     return (
       <div className="grid min-h-screen place-items-center px-4">
-        <p className="font-display tracking-[0.18em] text-gold-bright uppercase">Opening the chronicle…</p>
+        <p className="font-display tracking-[0.18em] text-gold-bright uppercase">Loading…</p>
       </div>
     )
   }
@@ -76,7 +76,7 @@ export default function App() {
             <img src="/favicon.svg" alt="" className="size-9 shrink-0" />
             <div className="min-w-0">
               <h1 className="truncate font-display text-sm tracking-[0.16em] text-gold-bright uppercase sm:text-base">
-                <span className="sm:hidden">RPG Chronicle</span>
+                <span className="sm:hidden">RPG Generator</span>
                 <span className="hidden sm:inline">Procedural RPG Generator</span>
               </h1>
             </div>

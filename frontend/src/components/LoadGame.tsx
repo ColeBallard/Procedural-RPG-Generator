@@ -34,7 +34,7 @@ export function LoadGame({ onBack, onLoad }: Props) {
     <PageFrame>
       <Panel className="p-5 sm:p-7">
         <h2 className="font-display text-3xl tracking-wide text-gold-bright">Load Game</h2>
-        <p className="mt-1 text-sm text-muted">Open a saved seed from your private chronicle.</p>
+        <p className="mt-1 text-sm text-muted">Open a saved adventure.</p>
         {error && <Banner tone="error">{error}</Banner>}
         {!seeds.length && !error && <p className="mt-4 text-muted">No saved worlds yet.</p>}
         <div className="mt-4 flex flex-col gap-2.5">

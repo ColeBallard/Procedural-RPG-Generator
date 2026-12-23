@@ -36,7 +36,7 @@ export function MainMenu({ username, llmReady, canResume, onNewGame, onLoadGame,
     {
       key: 'load',
       title: 'Load Game',
-      copy: 'Open a saved seed from your chronicle.',
+      copy: 'Open a saved adventure.',
       icon: BookMarked,
       onClick: onLoadGame,
       disabled: !llmReady,
@@ -62,7 +62,7 @@ export function MainMenu({ username, llmReady, canResume, onNewGame, onLoadGame,
     <PageFrame>
       <Panel className="p-5 sm:p-7">
         <p className="text-sm text-muted">Welcome, {username}.</p>
-        <h2 className="mt-1 font-display text-3xl tracking-wide text-gold-bright">Campaign Hall</h2>
+        <h2 className="mt-1 font-display text-3xl tracking-wide text-gold-bright">Main Menu</h2>
         {!llmReady && (
           <Banner tone="error">
             Configure an AI provider in Settings before starting a game. Local Ollama and LM Studio can run with no API key.

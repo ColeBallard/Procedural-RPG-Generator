@@ -46,16 +46,16 @@ export function AuthScreen({ error, googleEnabled, onLogin, onSignup }: Props) {
   }
 
   return (
-    <div className="mx-auto flex w-[min(440px,calc(100%-1.5rem))] flex-1 flex-col items-center justify-center py-10 sm:py-14">
+    <div className="mx-auto flex w-[min(560px,calc(100%-1.5rem))] flex-1 flex-col items-center justify-center py-10 sm:py-14">
       <motion.div variants={fadeUp} initial="hidden" animate="show" className="mb-8 text-center">
-        <h2 className="font-display text-3xl tracking-[0.12em] text-gold-bright uppercase sm:text-4xl">
-          The table awaits
+        <h2 className="font-display text-3xl tracking-[0.08em] text-gold-bright uppercase sm:text-4xl">
+          Your universe awaits
         </h2>
-        <p className="mt-3 text-sm tracking-wide text-muted">A tabletop chronicle.</p>
+        <p className="mt-3 text-sm tracking-wide text-muted">Sign in to start your tabletop chronicle.</p>
       </motion.div>
 
       <motion.div variants={fadeUp} initial="hidden" animate="show" transition={{ delay: 0.06 }} className="w-full">
-        <Panel className="w-full p-6 sm:p-8">
+        <Panel className="mx-auto w-full max-w-md p-6 sm:p-8">
           <Tabs.Root value={mode} onValueChange={(value) => setMode(value as 'signin' | 'signup')}>
             <Tabs.List className="mb-5 grid grid-cols-2 rounded-full border border-line bg-ink p-1">
               <Tabs.Trigger
