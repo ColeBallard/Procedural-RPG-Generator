@@ -131,6 +131,16 @@ def test_perform_check_critical_failure_overrides_dc():
     assert result.success is False
 
 
+def test_perform_check_none_ability_and_dc_use_defaults():
+    class Stub:
+        def randint(self, lo, hi):
+            return 10
+    char = _Char(strength=14)
+    result = d.perform_check(char, None, dc=None, rng=Stub())
+    assert result.ability == 'strength'
+    assert result.dc == 10
+
+
 def test_perform_check_unknown_ability_falls_back_to_strength():
     class Stub:
         def randint(self, lo, hi):

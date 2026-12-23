@@ -154,7 +154,9 @@ export interface StatInfo {
 
 export interface ItemInfo extends NamedEntity {}
 export interface SkillInfo extends NamedEntity {}
-export interface StatusInfo extends NamedEntity {}
+export interface StatusInfo extends NamedEntity {
+  active?: boolean
+}
 
 export interface QuestInfo extends NamedEntity {
   currency_reward?: number | null
@@ -337,6 +339,13 @@ export interface WorldBuildEvent {
   type: 'progress' | 'complete' | 'error'
   message?: string
   results?: Record<string, unknown>
+}
+
+export interface TurnStreamEvent extends Partial<TurnResponse> {
+  type: 'progress' | 'keepalive' | 'complete' | 'error'
+  message?: string
+  status?: number
+  payload?: TurnResponse
 }
 
 export interface StereotypeResult {

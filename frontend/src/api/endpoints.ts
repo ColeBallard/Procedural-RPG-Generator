@@ -1,4 +1,4 @@
-import { apiBlob, apiRequest, streamWorldBuilding } from './client'
+import { apiBlob, apiRequest, streamTurn, streamWorldBuilding } from './client'
 import type {
   AuthCheck,
   AuthProviders,
@@ -15,6 +15,7 @@ import type {
   StereotypeResult,
   TravelResponse,
   TurnResponse,
+  TurnStreamEvent,
   WorldBuildEvent,
   WorldMapPayload,
   WorldPayload,
@@ -82,6 +83,12 @@ export const api = {
       method: 'POST',
       body: { action, seed_data },
     }),
+  streamTurn: (
+    seedId: number,
+    action: string,
+    onEvent?: (event: TurnStreamEvent) => void,
+    seed_data = '',
+  ) => streamTurn(seedId, action, onEvent, seed_data),
   travel: (seedId: number, destination_id: number) =>
     apiRequest<TravelResponse>(`/api/seed/${seedId}/travel`, {
       method: 'POST',

@@ -206,6 +206,16 @@ def bind_app(app):
 
 
 @contextmanager
+def bind_session(sess: SessionDict | None = None):
+    """Bind a session mapping for background work that outlives the request."""
+    token = _session_var.set(sess if sess is not None else SessionDict())
+    try:
+        yield
+    finally:
+        _session_var.reset(token)
+
+
+@contextmanager
 def bind_request(req: Request, app, sess: SessionDict | None = None):
     req_token = _request_var.set(req)
     app_token = _app_var.set(app)

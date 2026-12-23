@@ -71,6 +71,8 @@ export function GameHud({ seedId, seedData, building, ttsProvider, elevenLabsRea
   const [leftTab, setLeftTab] = useState<'map' | 'places' | 'folk' | 'quests'>('map')
   const [mobilePane, setMobilePane] = useState<'world' | 'chronicle' | 'hero'>('chronicle')
   const logRef = useRef<HTMLDivElement | null>(null)
+  const suggestionsInFlight = useRef<Promise<string[]> | null>(null)
+  const skipNextBoot = useRef(false)
   const tts = useTts(ttsProvider, elevenLabsReady)
 
   const visibleEntries = useMemo(
@@ -78,24 +80,41 @@ export function GameHud({ seedId, seedData, building, ttsProvider, elevenLabsRea
     [transcript, visibleCount],
   )
 
-  async function refreshWorld() {
+  function storyTranscript(entries: TranscriptEntry[] | undefined) {
+    return (entries || []).filter((entry) => entry.kind !== 'world_building')
+  }
+
+  async function loadSuggestions() {
+    if (suggestionsInFlight.current) {
+      return suggestionsInFlight.current
+    }
+    const pending = api.getSuggestions(seedId)
+      .then((next) => next.suggestions || [])
+      .catch(() => [] as string[])
+    suggestionsInFlight.current = pending
+    try {
+      return await pending
+    } finally {
+      if (suggestionsInFlight.current === pending) {
+        suggestionsInFlight.current = null
+      }
+    }
+  }
+
+  async function refreshWorld(options: { fetchSuggestions?: boolean } = {}) {
+    const fetchSuggestions = options.fetchSuggestions !== false
     const payload = await api.getWorld(seedId)
     setWorld(payload)
-    setTranscript(payload.transcript || [])
+    setTranscript(storyTranscript(payload.transcript))
     setVisibleCount(PAGE_SIZE)
     try {
       setMap(await api.getWorldMap(seedId))
     } catch {
       setMap(null)
     }
-    if (!payload.scenario) {
-      try {
-        const next = await api.getSuggestions(seedId)
-        setSuggestions(next.suggestions || [])
-      } catch {
-        setSuggestions([])
-      }
-    } else {
+    if (!payload.scenario && fetchSuggestions) {
+      setSuggestions(await loadSuggestions())
+    } else if (payload.scenario) {
       setSuggestions([])
     }
     onWorldReady()
@@ -104,6 +123,10 @@ export function GameHud({ seedId, seedData, building, ttsProvider, elevenLabsRea
   useEffect(() => {
     let cancelled = false
     async function boot() {
+      if (skipNextBoot.current) {
+        skipNextBoot.current = false
+        return
+      }
       setError('')
       if (building && seedData) {
         setProgress(['Starting world building…'])
@@ -117,7 +140,11 @@ export function GameHud({ seedId, seedData, building, ttsProvider, elevenLabsRea
               setError(event.message || 'World building failed.')
             }
           })
-          if (!cancelled) await refreshWorld()
+          if (!cancelled) {
+            skipNextBoot.current = true
+            await refreshWorld()
+            setProgress([])
+          }
         } catch (err) {
           if (!cancelled) setError(err instanceof ApiError ? err.message : 'World building failed.')
         }
@@ -156,22 +183,29 @@ export function GameHud({ seedId, seedData, building, ttsProvider, elevenLabsRea
     if (!trimmed || busy) return
     setBusy(true)
     setError('')
+    setProgress(['The Arbiter is weighing your action…'])
     try {
-      const result = await api.submitTurn(seedId, trimmed)
+      const result = await api.streamTurn(seedId, trimmed, (event) => {
+        if (event.type === 'progress' && event.message) {
+          setProgress((current) => [...current, event.message || ''])
+        }
+      })
       appendEntries(result.entries)
       setAction('')
+      setProgress([])
       if (result.clock) setWorld((current) => current && { ...current, clock: result.clock as ClockPayload, scenario: result.scenario || null })
       if (result.scenario) {
         setWorld((current) => current && { ...current, scenario: result.scenario || null })
         setSuggestions([])
       } else {
         setSuggestions(result.suggestions || [])
-        await refreshWorld()
+        await refreshWorld({ fetchSuggestions: false })
       }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Turn failed.')
     } finally {
       setBusy(false)
+      setProgress([])
     }
   }
 
@@ -319,7 +353,7 @@ export function GameHud({ seedId, seedData, building, ttsProvider, elevenLabsRea
           </Hint>
         </div>
       </div>
-      {building && progress.length > 0 && !world && (
+      {progress.length > 0 && (building || busy) && (
         <div className="mb-3 max-h-64 overflow-auto">
           {progress.map((line, index) => (
             <div key={index} className="mb-2 rounded-xl border border-line/60 bg-white/3 p-2.5 text-sm text-muted">{line}</div>

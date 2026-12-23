@@ -40,7 +40,10 @@ ARBITER_ADJUDICATE = (
     "room, 30-60 for crafting a small item, 240-480 for resting / sleep, "
     "and 60+ per kilometre of overland travel. Cap at one week.\n"
     "  - 'reason' is one short sentence in-character ('A quick Wisdom "
-    "(Perception) check to spot the tripwire.') or empty for auto-actions.\n\n"
+    "(Perception) check to spot the tripwire.') or empty for auto-actions.\n"
+    "  - When 'requires_check' is false, 'ability' and 'dc' may be null. "
+    "When 'requires_check' is true, both MUST be filled: ability as one of "
+    "the six names above, dc as one of the listed integers.\n\n"
     "Return JSON only with these fields: requires_check, ability, dc, "
     "proficient, advantage, disadvantage, time_cost_minutes, reason."
 )
@@ -68,6 +71,9 @@ BACKGROUND_EVENTS = (
     "{existing_characters}\n\n"
     "Recent transcript (oldest first; for tonal continuity):\n{transcript}\n\n"
     "Rules:\n"
+    "  - Each event MUST include a short 'name' title (2-6 words), e.g. "
+    "'Bandit Raid' or 'Keep Market Fire'. Do not omit 'name' and do not "
+    "substitute 'location_name' for it.\n"
     "  - 'location_name' MUST exactly match one of the off-screen "
     "candidates above. Do not invent new locations.\n"
     "  - 'participant_names' MUST exactly match existing character names "
@@ -78,7 +84,10 @@ BACKGROUND_EVENTS = (
     "  - Return ZERO events when the world is genuinely quiet -- a flat "
     "{{\"events\": []}} is a valid response and often the right one.\n"
     "  - Do NOT repeat events already mentioned in the transcript.\n\n"
-    "Return JSON only with the shape {{\"events\": [ ... ]}}."
+    "Return JSON only with the shape "
+    "{{\"events\": [{{\"name\": \"...\", \"description\": \"...\", "
+    "\"type\": \"...\", \"location_name\": \"...\", "
+    "\"participant_names\": []}}]}}."
 )
 
 

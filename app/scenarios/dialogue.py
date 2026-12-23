@@ -17,7 +17,7 @@ from __future__ import annotations
 import datetime
 from typing import List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.orm import (
     Character, CharacterItem, CharacterRelationship, ScenarioParticipant,
@@ -54,6 +54,16 @@ class DialogueReplyOut(BaseModel):
     reply: str = ""
     mood: str = ""
     deltas: dict = Field(default_factory=dict)
+
+    @field_validator('reply', 'mood', mode='before')
+    @classmethod
+    def _empty_if_none(cls, v):
+        return '' if v is None else v
+
+    @field_validator('deltas', mode='before')
+    @classmethod
+    def _deltas(cls, v):
+        return {} if v is None else v
 
 
 class DialogueHandler(ScenarioHandler):

@@ -126,6 +126,8 @@ def test_get_world_returns_full_payload(client, session_factory):
 
     assert len(payload['statuses']) == 1
     assert payload['statuses'][0]['name'] == 'Blessed'
+    assert payload['statuses'][0]['active'] is True
+    assert 'Active:' not in (payload['statuses'][0]['description'] or '')
 
     assert len(payload['relationships']) == 1
     rel = payload['relationships'][0]
@@ -139,6 +141,24 @@ def test_get_world_returns_full_payload(client, session_factory):
     # Stats are derived from the main character columns
     stat_names = {s['name'] for s in payload['stats']}
     assert {'Strength', 'Current Health', 'Max Health', 'Currency', 'Level'} <= stat_names
+
+
+def test_get_world_omits_inactive_statuses(client, session_factory):
+    _seed_world(session_factory)
+    s = session_factory()
+    inactive = Status(name='Wounded', description='A lingering cut', type='debuff', duration=10.0)
+    s.add(inactive)
+    s.commit()
+    hero = s.query(Character).filter(Character.main_character.is_(True)).one()
+    s.add(CharacterStatus(seed_id=1, character_id=hero.id, status_id=inactive.id,
+                          active=False, end_date_time=datetime.now()))
+    s.commit()
+    s.close()
+
+    payload = client.get('/api/world/1').get_json()
+    names = [row['name'] for row in payload['statuses']]
+    assert names == ['Blessed']
+    assert 'Wounded' not in names
 
 
 def test_get_world_returns_404_for_unknown_seed(client):

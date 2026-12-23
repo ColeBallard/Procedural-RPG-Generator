@@ -155,6 +155,10 @@ def perform_check(character, ability, dc, *, proficient=False,
     ability = (ability or '').strip().lower()
     if ability not in ABILITIES:
         ability = 'strength'
+    try:
+        dc = int(dc)
+    except (TypeError, ValueError):
+        dc = 10
     score = getattr(character, ability, 10) if character is not None else 10
     abil_mod = modifier(score)
     prof = proficiency_bonus(getattr(character, 'level', 1)) if proficient else 0
@@ -168,9 +172,9 @@ def perform_check(character, ability, dc, *, proficient=False,
     elif crit_failure:
         success = False
     else:
-        success = total >= int(dc)
+        success = total >= dc
     return CheckResult(
-        ability=ability, dc=int(dc), raw_d20=raw, rolls=list(d20.rolls),
+        ability=ability, dc=dc, raw_d20=raw, rolls=list(d20.rolls),
         advantage=advantage and not disadvantage,
         disadvantage=disadvantage and not advantage,
         ability_modifier=abil_mod, proficiency_bonus=prof,
